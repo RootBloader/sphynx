@@ -8,7 +8,50 @@ Video doesn't pass through Sphynx during playback. The server hands your device 
 
 **To set up a server, follow the [guide](docs/GUIDE.md).** It uses Node.js 26 or the Docker image `ghcr.io/rootbloader/sphynx`. This page is the reference for settings, extensions & the API.
 
-[Server](#server) · [Extensions](#extensions) · [API](#api) · [Development](#development)
+[Screenshots](#screenshots) · [Server](#server) · [Extensions](#extensions) · [API](#api) · [Development](#development)
+
+## Screenshots
+
+### Dashboard
+
+<table>
+  <tr>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/dashboard-overview.png"><img src="screenshots/dashboard-overview.png" alt="Sphynx dashboard, Overview"></a><br><b>Overview</b></td>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/dashboard-people.png"><img src="screenshots/dashboard-people.png" alt="Sphynx dashboard, People"></a><br><b>People</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/dashboard-extensions.png"><img src="screenshots/dashboard-extensions.png" alt="Sphynx dashboard, Extensions"></a><br><b>Extensions</b></td>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/dashboard-settings.png"><img src="screenshots/dashboard-settings.png" alt="Sphynx dashboard, Settings"></a><br><b>Settings</b></td>
+  </tr>
+</table>
+
+### Catro
+
+<table>
+  <tr>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/catro-mac-home.webp"><img src="screenshots/catro-mac-home.webp" alt="Catro on Mac, Home"></a><br><b>Mac</b></td>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/catro-mac-continue.webp"><img src="screenshots/catro-mac-continue.webp" alt="Catro on Mac, Continue from Apple TV"></a><br><b>Continue from Apple TV</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/catro-mac-television.webp"><img src="screenshots/catro-mac-television.webp" alt="Catro on Mac, Television"></a><br><b>Television</b></td>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/catro-mac-series.webp"><img src="screenshots/catro-mac-series.webp" alt="Catro on Mac, Series"></a><br><b>Series</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/catro-apple-tv-home.webp"><img src="screenshots/catro-apple-tv-home.webp" alt="Catro on Apple TV, Home"></a><br><b>Apple TV</b></td>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/catro-apple-tv-details.webp"><img src="screenshots/catro-apple-tv-details.webp" alt="Catro on Apple TV, Details"></a><br><b>Details</b></td>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/catro-apple-tv-movies.webp"><img src="screenshots/catro-apple-tv-movies.webp" alt="Catro on Apple TV, Movies"></a><br><b>Movies</b></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="20%"><a href="screenshots/catro-iphone-duo-home.webp"><img src="screenshots/catro-iphone-duo-home.webp" alt="Catro on iPhone Duo, Home"></a><br><b>iPhone Duo</b></td>
+    <td align="center" width="40%"><a href="screenshots/catro-iphone-duo-unfolded.webp"><img src="screenshots/catro-iphone-duo-unfolded.webp" alt="Catro on iPhone Duo, Unfolded"></a><br><b>Unfolded</b></td>
+    <td align="center" width="40%"><a href="screenshots/catro-iphone-duo-television.webp"><img src="screenshots/catro-iphone-duo-television.webp" alt="Catro on iPhone Duo, Television"></a><br><b>Television</b></td>
+  </tr>
+</table>
+
+<sub>Sprite Fright, Charge, Spring & Sintel © [Blender Foundation](https://studio.blender.org/films/), [CC BY](https://creativecommons.org/licenses/by/4.0/). Artwork from TMDB.</sub>
 
 ## Server
 
