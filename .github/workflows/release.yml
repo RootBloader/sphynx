@@ -1,0 +1,97 @@
+# Publishes a release when a push changes SPHYNX_VERSION and that version has a dated changelog section.
+# Collect the matching Debian sources before publishing the server image.
+# If a run stopped or failed, fix the cause, push, then run it by hand from the Actions tab.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [SPHYNX_VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the version and changelog
+        id: check
+        run: |
+          stop() { echo "::notice::$1"; exit 0; }
+          fail() { echo "::error::$1"; exit 1; }
+          version=$(cat SPHYNX_VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "SPHYNX_VERSION needs one version like 1.2.3. Found: ${version//$'\n'/, }"
+
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$tags"; then stop "$version already has a release."; fi
+          grep -qE "^## \[$version\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || stop "$version isn't released yet: CHANGELOG.md has no line like ## [$version] - $(date +%F)."
+
+          if git ls-remote --exit-code origin "refs/tags/v$version" >/dev/null; then fail "The tag v$version already exists without a release. Delete it or use a new version."; fi
+          newest=$(sed -n 's/^v\([0-9]\)/\1/p' <<< "$tags" | sort -V | tail -1)
+          [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -1)" = "$version" ] || fail "$version is older than $newest, which is already released."
+          [ "$(jq -r .info.version docs/openapi.json)" = "$version" ] || fail "docs/openapi.json has another version. Run: npm run --silent openapi > docs/openapi.json"
+          awk -v heading="## [$version]" '/^## \[/ { on = index($0, heading) == 1; next } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || fail "The $version section in CHANGELOG.md is empty."
+
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "version=$version"
+            echo "build=$(( $(cat SPHYNX_BUILD_BASE) + $(git rev-list --count HEAD) ))"
+            echo "tags=$image:$version,$image:latest"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        if: steps.check.outputs.version
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: steps.check.outputs.version
+      - name: Pack Debian sources for both architectures
+        if: steps.check.outputs.version
+        run: |
+          sources="$RUNNER_TEMP/sources"
+          docker buildx build --platform linux/amd64,linux/arm64 --target debian-sources \
+            --output "type=local,dest=$sources" .
+          for arch in amd64 arm64; do
+            (cd "$sources/linux_$arch/debian-sources" && sha256sum --check --strict --quiet SHA256SUMS)
+          done
+          archive="$RUNNER_TEMP/sphynx-debian-sources.tar"
+          if diff -qr "$sources/linux_amd64" "$sources/linux_arm64"; then
+            tar -cf "$archive" -C "$sources/linux_amd64" debian-sources
+          else
+            tar -cf "$archive" -C "$sources" linux_amd64 linux_arm64
+          fi
+          printf '\nDebian source packages for both Docker platforms are in `sphynx-debian-sources.tar`.\n' >> "$RUNNER_TEMP/notes.md"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: steps.check.outputs.version
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: steps.check.outputs.version
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.check.outputs.tags }}
+          build-args: SPHYNX_BUILD=${{ steps.check.outputs.build }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Publish the release
+        if: steps.check.outputs.version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "$RUNNER_TEMP/sphynx-debian-sources.tar" --target "$GITHUB_SHA" \
+            --title "Sphynx $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

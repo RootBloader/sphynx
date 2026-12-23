@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 1,
+  "id": "json-library",
+  "name": "JSON library",
+  "version": "2.0.0",
+  "description": "Plays the videos named in one JSON file.",
+  "author": "Example",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "list",
+      "name": "JSON list",
+      "service": "JSON list",
+      "description": "Reads a list of videos and their direct HTTPS addresses.",
+      "storage": { "kinds": ["video"], "links": "reusable", "delivery": "Address from the list", "refresh": { "default": 30, "min": 5 }, "revision": true },
+      "settings": [
+        { "key": "list", "type": "url", "label": "List address", "required": true, "placeholder": "https://example.org/videos.json", "help": "A JSON array of { \"path\", \"url\", \"size\" }." },
+        { "key": "token", "type": "secret", "label": "Access token", "help": "Sent as a bearer token when reading the list. Players never see it." }
+      ],
+      "errors": { "auth": { "fix": "Replace the access token in Sources." } }
+    }
+  ]
+}

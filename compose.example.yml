@@ -1,0 +1,71 @@
+# Sphynx behind Caddy. Copy to compose.yml, replace sphynx.example.com, then run
+#   docker compose up -d --wait
+# Full steps: https://github.com/RootBloader/sphynx/blob/main/docs/GUIDE.md
+name: sphynx
+
+services:
+  sphynx:
+    # The newest release. For a fixed version, use a tag such as :0.4.0 instead of :latest.
+    image: ghcr.io/rootbloader/sphynx:latest
+    restart: unless-stopped
+    init: true
+    ports:
+      # The dashboard, for this machine only. Reach it from elsewhere through an SSH tunnel.
+      - "127.0.0.1:8788:8788"
+      # At home without Caddy: use this port and remove the caddy service and the configs section.
+      # - "941:941"
+    environment:
+      SPHYNX_DOCKER_DASHBOARD: "1"
+    volumes:
+      - sphynx-data:/data
+    # The app only writes to /data. Everything else is read-only.
+    read_only: true
+    tmpfs:
+      - /tmp
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "941"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    mem_limit: 1g
+    logging: &small-logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      sphynx:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      # Keeps Caddy's certificates between updates.
+      - caddy-data:/data
+    logging: *small-logs
+
+configs:
+  caddyfile:
+    content: |
+      # The domain must resolve to this server.
+      sphynx.example.com {
+        reverse_proxy https://sphynx:941 {
+          transport http {
+            # Sphynx makes its own certificate. This hop never leaves the private network.
+            tls_insecure_skip_verify
+          }
+        }
+      }
+
+volumes:
+  sphynx-data:
+  caddy-data:

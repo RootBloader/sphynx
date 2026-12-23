@@ -1,0 +1,42 @@
+{
+  "name": "sphynx-server",
+  "private": true,
+  "description": "Sphynx media server for catalog, availability and direct playback.",
+  "license": "MIT",
+  "type": "module",
+  "imports": {
+    "#sdk": "./sdk/src/index.ts",
+    "#sdk/testing": "./sdk/src/testing.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "prepare": "node scripts/build-extensions.ts",
+    "start": "node src/main.ts",
+    "dev": "node --watch src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-reporter=spec \"tests/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test && npm run --silent openapi:check && npm run --silent examples:check",
+    "openapi": "node scripts/print-openapi.ts",
+    "openapi:check": "node scripts/print-openapi.ts --check",
+    "extensions": "node scripts/build-extensions.ts",
+    "examples": "node scripts/build-extensions.ts --examples",
+    "examples:check": "node scripts/build-extensions.ts --examples --check",
+    "extension": "node sdk/src/cli.ts",
+    "sdk": "node scripts/build-sdk.ts"
+  },
+  "dependencies": {
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/type-provider-typebox": "^6.3.1",
+    "fastify": "^5.12.9",
+    "typebox": "^1.4.9"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "aws4fetch": "^1.0.20",
+    "esbuild": "^0.28.2",
+    "fast-xml-parser": "^5.12.1",
+    "typescript": "^7.0.2"
+  }
+}

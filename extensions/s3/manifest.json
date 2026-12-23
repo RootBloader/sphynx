@@ -1,0 +1,51 @@
+{
+  "manifestVersion": 1,
+  "id": "s3",
+  "name": "S3 storage",
+  "version": "2.0.0",
+  "description": "Play videos from a bucket on Amazon S3, Backblaze B2, Cloudflare R2, MinIO or similar storage.",
+  "author": "Sphynx",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "bucket",
+      "name": "S3 bucket",
+      "service": "S3 storage",
+      "description": "A private bucket on Amazon S3, Backblaze B2, Cloudflare R2, MinIO or similar.",
+      "storage": { "kinds": ["s3"], "links": "reusable", "delivery": "Temporary signed link" },
+      "settings": [
+        {
+          "key": "endpoint", "type": "url", "label": "Server address", "required": true,
+          "placeholder": "https://s3.us-east-1.amazonaws.com",
+          "help": "Must start with https://, without the bucket name. Backblaze: https://s3.us-west-004.backblazeb2.com. R2: https://ACCOUNT.r2.cloudflarestorage.com. MinIO: your own HTTPS address."
+        },
+        {
+          "key": "region", "type": "text", "label": "Region", "required": true, "default": "us-east-1",
+          "placeholder": "us-east-1", "help": "Usually part of the server address. Use auto for Cloudflare R2. MinIO normally uses us-east-1."
+        },
+        { "key": "bucket", "type": "text", "label": "Bucket name", "required": true, "placeholder": "my-videos" },
+        { "key": "prefix", "type": "text", "label": "Folder", "placeholder": "Movies/", "help": "Leave empty to use the whole bucket." },
+        { "key": "accessKeyId", "type": "text", "label": "Access key ID", "required": true, "help": "Use a key that can only list and read this bucket." },
+        { "key": "secretAccessKey", "type": "secret", "label": "Secret access key", "required": true },
+        {
+          "key": "pathStyle", "type": "toggle", "label": "Put the bucket name after the address", "default": true, "advanced": true,
+          "help": "Works for most services. Turn it off if yours expects the bucket name at the start of the address."
+        },
+        {
+          "key": "linkHours", "type": "number", "label": "Link lifetime in hours", "default": 12, "min": 1, "max": 168, "advanced": true,
+          "help": "Anyone with a link can open that video until it expires. Keep this longer than your longest viewing session."
+        },
+        {
+          "key": "sessionToken", "type": "secret", "label": "Session token", "advanced": true,
+          "help": "Only for temporary access keys. Links stop working when the token expires."
+        }
+      ],
+      "errors": {
+        "auth": { "fix": "Check the access key and that it can list and read this bucket." },
+        "configuration": { "fix": "Check the server address, region, bucket and folder. The folder needs at least one video, and up to 50,000 are supported." },
+        "link": { "fix": "Check that the access key can read files in this bucket." }
+      }
+    }
+  ]
+}

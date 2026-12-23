@@ -1,0 +1,111 @@
+import type { Database } from './database/db.ts';
+
+export const states = ['unknown','upcoming','discovering','checking','instant','account_access_required','ready','stale','unavailable','temporary_error'] as const;
+export type Availability = typeof states[number];
+/** A background import can coexist with an already playable version. */
+export const preparationStates = ['queued', 'preparing', 'transferring', 'processing'] as const;
+export interface Preparation {
+  state: typeof preparationStates[number];
+  progress?: number;
+}
+export type TitleKey = `movie:${number}` | `tv:${number}`;
+export type PlayKey = `movie:${number}` | `episode:${number}:${number}:${number}`;
+export interface Title {
+  voteAverage?: number|null; voteCount?: number|null; contentRating?: string|null; genres?: string[];
+  discoveryKey?:PlayKey; discoveryExpiresAt?:number;
+  key: TitleKey; title: string; year: number|null; overview: string;
+  posterPath: string|null; logoPath?: string; logoURL?: string; backdropPath: string|null; availability: Availability;
+}
+export interface Season { number: number; name: string; episodeCount: number }
+export interface Episode {
+  next?: { episode?: number; season?: number };
+  key: PlayKey; number: number; name: string; overview: string;
+  airDate?: string|null; runtime?: number|null; stillPath: string|null; availability: Availability;
+}
+export interface ContinueTarget {
+  key: TitleKey;
+  playKey: PlayKey;
+  watchedAt: number;
+  next: boolean;
+  displayLabel?: string;
+}
+export interface Catalog {
+  recentlyAdded?: TitleKey[];
+  spotlight: { day: number; keys: TitleKey[] };
+  refresh?: { continueWatchingDays?: number };
+  version: number; items: Title[]; removed: TitleKey[];
+  collections: { name: string; keys: TitleKey[]; targets?: ContinueTarget[] }[];
+}
+export interface Source {
+  id: string; name: string; libraryFileId: number|null; availability: Availability;
+  episodes?:number[];formats?:string[];audio?:string[];edition?:string|null;
+  height: number|null; hdr: boolean; codec: string|null; sizeBytes: number|null;
+}
+export interface DiscoveryQuery {
+  seasonLengths?: number[];
+  episodeTitles?: ReadonlyMap<string,number[]>;
+  lookup?: [number,number];
+  aliases?: string[];
+  episodeName?: string;
+  dated?: { title: string; date: string };
+  /** The number this episode has in a name without a season. See `plainNumber`. */
+  absolute?: number;
+  premiereYears?: number[];
+  loadPremieres?: () => Promise<number[]>;
+  connectionId: string; key: PlayKey; title: string; year: number|null;
+  notification?: boolean;
+  includeUnknownSources?: boolean;
+  libraryOnly?: boolean;
+  /** Apply the caller's eligibility rule before ranking results from different sources together. */
+  acceptsRelease?: (id: string) => boolean;
+  /** Answer from saved results. Never contact a source. */
+  known?: boolean;
+  /** How many backup sources may be asked, in order. Background work only
+   *  asks the ones that may search for watchlist titles. */
+  backups?: number;
+  /** A backup whose turn it was gave no answer, so finding nothing is not a miss. */
+  onUnanswered?: () => void;
+  refresh?: boolean;
+  missMinutes?: number;
+  /** Set only for a special, which is identified by name. See catalog/specials.ts. */
+  specials?: import('./catalog/specials.ts').Specials;
+  /** Free text to search for instead of the title and episode number. */
+  text?: string;
+  signal?: AbortSignal; priority: 'interactive'|'background';
+}
+export interface ProviderResult {
+  releaseId: string; name: string; authorized: boolean; libraryFileId?: number;
+  /** Corroborated movie label for matching only. Keep name identical to the stored file. */
+  libraryLabel?: string;
+  sizeBytes?: number; key?: PlayKey;
+}
+export interface Candidate extends ProviderResult {
+  packFile?: boolean;
+  providers: string[]; confidence: number; height: number|null; hdr: boolean; codec: string|null;
+}
+export interface ContentSourceProvider {
+  name?: string;
+  id: string; capabilities: readonly string[];
+  test?(signal?: AbortSignal): Promise<void>;
+  titleSearch?: (term: string, limit: number, signal?: AbortSignal) => Promise<ProviderResult[]>;
+  search(query: DiscoveryQuery): Promise<ProviderResult[]>;
+}
+export type InspectPacks = (releaseIds: string[], direct: Candidate[]) => Promise<void>;
+export interface DiscoveryEngine {
+  retryAfterSeconds?(): number | undefined;
+  /** Sources asked only when the others found nothing to play. */
+  backups?(): number;
+  /** Those of them that background checks may ask about a title on a watchlist. */
+  watchlistBackups?(): number;
+  /** Whether the backup whose turn it is has room for a background search. */
+  watchlistBackupReady?(turn: number): boolean;
+  /** Whether a backup still has a ready release on record for this title. */
+  backupFound?(account: string, key: PlayKey): boolean;
+  discover(query: DiscoveryQuery, inspect?: InspectPacks): Promise<Candidate[]>;
+}
+export interface DiscoveryOptions {
+  sources?: import('./extensions/discovery.ts').DiscoverySource[];
+  resolveImdb?: (key: PlayKey, signal?: AbortSignal) => Promise<string|null>;
+  db: Database;
+  now?: () => number;
+}

@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 1,
+  "id": "nas-import",
+  "name": "NAS import",
+  "version": "1.0.2",
+  "description": "Copy videos from a trusted HTTPS catalog to a WebDAV folder on request. Imports pass through this extension.",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "catalog",
+      "name": "NAS catalog",
+      "single": true,
+      "description": "Find your own videos in a JSON catalog.",
+      "discovery": { "namespace": "nas-import", "exact": true, "remote": true },
+      "settings": [
+        { "key": "catalog", "type": "url", "label": "Catalog address", "placeholder": "https://media.example.org/videos.json", "required": true, "help": "The catalog and its videos must use the same HTTPS origin." }
+      ]
+    },
+    {
+      "id": "import",
+      "name": "Import to WebDAV",
+      "single": true,
+      "description": "Use the same catalog as NAS catalog and choose the library that reads the destination folder. This extension needs write access.",
+      "acquisition": { "namespace": "nas-import", "requests": true, "cancel": true },
+      "settings": [
+        { "key": "catalog", "type": "url", "label": "Catalog address", "placeholder": "https://media.example.org/videos.json", "required": true },
+        { "key": "root", "type": "url", "label": "WebDAV folder address", "placeholder": "https://cloud.example.org/remote.php/dav/files/imports/Films/", "required": true, "help": "An existing writable HTTPS folder. The server must support HEAD, PUT, MOVE and DELETE." },
+        { "key": "username", "type": "text", "label": "WebDAV username", "required": true },
+        { "key": "password", "type": "secret", "label": "WebDAV app password", "required": true, "help": "Use a dedicated account with access only to the import folder." },
+        { "key": "maxGiB", "type": "number", "label": "Maximum file size in GiB", "min": 1, "max": 1024, "default": 20 }
+      ]
+    }
+  ]
+}

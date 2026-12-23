@@ -1,0 +1,15 @@
+{
+  "name": "@sphynx/extension-sdk",
+  "version": "2.0.0",
+  "description": "Build extensions for Sphynx Server.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "exports": {
+    ".": { "types": "./dist/sdk/src/index.d.ts", "default": "./dist/index.mjs" },
+    "./testing": { "types": "./dist/sdk/src/testing.d.ts", "default": "./dist/testing.mjs" }
+  },
+  "bin": { "sphynx-extension": "./dist/cli.mjs" },
+  "files": ["dist", "examples"],
+  "dependencies": { "@types/node": "^26.6.12", "esbuild": "^0.28.0" }
+}

@@ -1,0 +1,306 @@
+# Sphynx
+
+<a href="Design/"><img src="Design/Sphynx.svg" width="128" height="128" alt="Sphynx logo"></a>
+
+**Sphynx** is a self-hosted media server that adds titles, artwork, search & watch history to videos you keep somewhere else, such as Nextcloud, a web folder or an S3 bucket. Catro is its app for iPhone, iPad, Mac & Apple TV, & you can [get the beta on TestFlight](https://testflight.apple.com/join/PjRZq8wH).
+
+Video doesn't pass through Sphynx during playback. The server hands your device a temporary link, & the file goes straight from storage to the player; only an optional import extension moves files, by copying them into your library beforehand.
+
+**To set up a server, follow the [guide](docs/GUIDE.md).** It uses Node.js 26 or the Docker image `ghcr.io/rootbloader/sphynx`. This page is the reference for settings, extensions & the API.
+
+[Server](#server) · [Extensions](#extensions) · [API](#api) · [Development](#development)
+
+## Server
+
+Sphynx is one Node.js 26 service with a SQLite database & no native modules. It listens on two ports.
+
+| Port | Use |
+| --- | --- |
+| 941 (HTTPS) | The API for Catro. Change it under **Settings → Network** |
+| 8788 (HTTP) | The dashboard, reachable only from the server itself, at `http://127.0.0.1:8788` |
+
+The dashboard answers to that one address. Anything else, including `localhost` & a tunnel on a different local port, gets a 403 & "Use the local dashboard." To move it, run `npm start -- --admin-port PORT`. Add `--no-open` to stop the first start from opening a browser.
+
+| Folder | Contents |
+| --- | --- |
+| [src/api](src/api/) | Routes, authentication & request schemas |
+| [src/services](src/services/) | Libraries, playback, progress & accounts |
+| [src/catalog](src/catalog/) | TMDB metadata, matching & browsing |
+| [src/extensions](src/extensions/) | Runs & supervises extensions |
+| [src/config](src/config/) | Encrypted settings, profiles & keys |
+| [src/admin](src/admin/), [public](public/) | Dashboard |
+| [migrations](migrations/) | The database schema, & later changes applied in order at startup |
+
+### Libraries
+
+A library is a place that already holds your videos. Sphynx lists its files & matches their names to TMDB; a scan never changes a file. The included extensions need an `https://` address with at least one video behind it, so they can't read a folder on the server's own disk unless something else serves that folder over HTTPS.
+
+| Library | Needs |
+| --- | --- |
+| WebDAV folder | Nextcloud, or a server that redirects to temporary HTTPS links. Most plain WebDAV servers don't |
+| Web folder | An HTTPS folder that lists its files & opens without a password. Anyone with a file's address can open it |
+| S3 bucket | A read-only key that can list the bucket & read its files. Playback links last 12 hours unless you change it, & anyone with a link can open that video until then |
+| Other services | A [storage extension](#write-one) & its connection settings |
+
+Sphynx checks WebDAV every minute & other libraries every 5 minutes, unless their extension suggests another interval. You can change it for each library. A failed check removes nothing: Sphynx keeps the videos it already knows.
+
+Seeking needs a host that supports range requests, & the viewer's device must be able to reach that host itself, because Sphynx only supplies the link.
+
+A WebDAV or web folder library holds up to 10,000 videos in 1,000 folders, 16 levels deep. An S3 bucket holds up to 50,000 videos. These limits stop a scan that would otherwise never finish, such as one through folders that link to each other. One server can have 32 sources.
+
+Search, collections & actor pages also show TMDB titles that may be unavailable. To hide those, turn on **Only show titles you can play** under **Settings → Search and Continue Watching**.
+
+### New titles
+
+Discovery extensions find versions of a movie or episode. Acquisition extensions can add a version to a library, in one or both of these ways:
+
+- **Immediate playback.** Sphynx checks that the service can supply a playable version right away. When someone presses Play, the service may add the chosen version to the library.
+- **Background import.** An administrator chooses a version & destination under **Sources → Library imports**, & can close the dashboard while the transfer runs. Sphynx saves the receipt & checks the destination before offering playback. A transfer can take hours & use a lot of data, so nobody else can start one.
+
+The [NAS import example](extension_examples/nas-import/) copies your own videos from an HTTPS catalog you control into a WebDAV library. The extension runs on your server & every file passes through it, so plan for the bandwidth of both the incoming file & the outgoing upload.
+
+The first discovery source is the primary. When someone opens a title, backups are searched if earlier sources found nothing playable; background checks for watchlisted titles use them too, unless you turn off **Use this backup for watchlist scanning**.
+
+A source gets up to 60 searches a minute unless its extension sets another limit. If the extension has a setting for this, match it to the rate your service allows.
+
+### Configuration
+
+Use the dashboard, or stop the server & use the console from the `sphynx` folder. Secrets are typed at a hidden prompt.
+
+| Command | Use |
+| --- | --- |
+| `node src/console.ts setup` | Set the administrator, first PIN & TMDB token |
+| `node src/console.ts inspect` | Show settings & IDs, with secrets hidden |
+| `node src/console.ts admin` | Reset the administrator password |
+| `node src/console.ts profile add NAME` | Add a viewer. Also `pin`, `rename` & `remove` with an ID |
+| `node src/console.ts set port 941` | Change a setting listed by `inspect` |
+| `node src/console.ts export-key FILE` | Save the encryption key, locked with a passphrase of 16 or more characters. `restore-key FILE` puts it back |
+| `node src/console.ts help` | List every command |
+
+With Docker, the console is inside the image. Run it from the folder with `compose.yml`, with `docker compose run --rm sphynx` in front & `--data-dir /data` added:
+
+```sh
+docker compose run --rm sphynx node src/console.ts --data-dir /data inspect
+```
+
+Add `--data-dir PATH` to keep data somewhere other than `data/`. `npm start -- --data-dir PATH` uses the same folder. Run one server per data folder, because two would overwrite each other's work.
+
+| Variable | Use |
+| --- | --- |
+| `SPHYNX_DOCKER_DASHBOARD` | Makes the dashboard reachable through Docker's port mapping. Publish it on `127.0.0.1` only |
+| `SPHYNX_CONTAINER_PORT` | The API port for the Docker health check, if it isn't 941 |
+| `BACKUP_KEEP` | How many copies `node src/backup.ts` keeps when it runs. All by default |
+
+`node src/backup.ts` copies the database into `data/backups/` while the server runs, so you can put it on a schedule. In Docker, run `docker compose exec sphynx node src/backup.ts /data`. These copies don't include the encryption key. The server's daily cleanup deletes the oldest ones beyond **Settings → Backups → Automatic backups to keep**, which is 7 by default & keeps all of them at 0.
+
+### Security
+
+Settings are encrypted with AES-256-GCM. PINs & the administrator password are stored as scrypt hashes. Titles, device names & watch history aren't encrypted, so keep `data/` & its backups private.
+
+The encryption key is kept apart from the database:
+
+| System | Where the key is |
+| --- | --- |
+| macOS | The login Keychain. The entry depends on the data folder's path, so moving the folder loses the key unless you exported it |
+| Windows | `data/.secrets/master.dpapi`, protected by DPAPI for the Windows account that runs Sphynx |
+| Linux & Docker | `data/.secrets/master.key` |
+
+**Without the key, the server won't start & nobody can recover its settings.** A file from **Download backup** contains the key, & so does one from `export-key`. Copies made by **Back up now** don't.
+
+Sphynx always serves HTTPS with a certificate of its own, made on the first start, valid for 10 years & kept in `data/tls`. Catro accepts the first certificate it sees & from then on only that one. Sign in for the first time on a network you trust.
+
+For a certificate that browsers & devices already trust, put a proxy such as Caddy in front. Forward to `https://sphynx:941`, pass on `X-Forwarded-For` & allow requests to stay open for 40 seconds, because devices wait up to 25 for updates.
+
+| Sign-in | Limits |
+| --- | --- |
+| Viewers | Five wrong PINs lock sign-in for the rest of a 25-minute window. The count covers the whole server, so a stranger's guesses also stop your viewers from signing in with theirs. Devices already signed in keep working |
+| Devices | A session ends after 30 idle days or 180 days in total. Each profile keeps its 25 most recently used devices |
+| Dashboard | Six wrong passwords in 15 minutes lock it. A session ends after 30 idle minutes or 8 hours |
+
+Anyone who can reach the API port can read `/ready`, `/v1/server/info` & `/openapi.json` without signing in, which includes the server's version. Everything about your library needs a session.
+
+Sphynx itself contacts only `api.themoviedb.org`; extensions contact the services you set up in them. Catro loads artwork from `image.tmdb.org` & video from your storage, so both see the viewer's IP address. The server's output lists each API request with its path & the device's IP address. PINs, tokens & search text are left out.
+
+## Extensions
+
+An extension connects Sphynx to a service. WebDAV, web folders & S3 are included, & **Extensions → Install from file** adds others, such as the [NAS import example](extension_examples/). You can also write your own, for example one that adds public domain films from archive.org to a library.
+
+**An extension is code that runs on your server.** Each runs in its own process, sees only its own settings & can use the network. It can't write files or start programs, & it reads only its own folder unless it asks for file access, which the dashboard shows before you install it.
+
+Node's permission model sets these limits. They catch mistakes & won't stop hostile code, so install only files from people you trust.
+
+### Write one
+
+The [SDK guide](sdk/README.md) covers discovery, acquisition & namespaces. Extensions use protocol 2.
+
+An extension is a folder with a `manifest.json` & `src/index.ts`. Copy [json-library](sdk/examples/json-library/) for a library, or [release-filter](sdk/examples/release-filter/) for hooks, events & tasks. Then build & check it from the root of this repository, & install the `.sphynx` file on the dashboard.
+
+```sh
+npm run extension -- build sdk/examples/json-library --out /tmp/packages
+npm run extension -- check /tmp/packages/json-library.sphynx
+```
+
+```ts
+import { defineExtension } from '@sphynx/extension-sdk';
+
+defineExtension({
+  integrations: {
+    // The key matches the integration ID in the manifest.
+    list: {
+      async test(ctx) { /* Check the settings before they are saved. */ },
+      storage: {
+        async *list(ctx) { /* Yield files. */ },
+        async link(ctx, file) { return { url: 'https://…', expiresInMs: 900_000 }; },
+      },
+    },
+  },
+});
+```
+
+| Part | Does |
+| --- | --- |
+| `storage` | Lists a library & returns links. `revision` can skip a listing when nothing changed |
+| `discovery` | Searches a service for versions of a title |
+| `acquisition` | Checks immediate availability or handles explicit background imports, progress & cancellation |
+| Hooks | `discovery.results`, `sources.order`, `library.identify`, `metadata.title` |
+| Events | `server.started`, `library.synced`, `acquisition.completed`, `progress.updated` |
+
+Every field is documented in [manifest.ts](sdk/src/manifest.ts), [extension.ts](sdk/src/extension.ts) & [protocol.ts](sdk/src/protocol.ts). Get these four right first:
+
+- Return a direct HTTPS link the player can open by itself.
+- Throw if a listing is incomplete. An empty listing means the library is empty, & its titles disappear.
+- Keep each file's `ref` stable, because watch history depends on it.
+- Throw `ExtensionError` with a reason such as `auth` or `rate_limit`, which sets the wording & retry time.
+
+To test without a server, use `connectExtension` from `@sphynx/extension-sdk/testing`. To work in a project of your own, see the [SDK guide](sdk/README.md).
+
+## API
+
+The [OpenAPI schema](docs/openapi.json) has every field, & a running server serves it at `/openapi.json`. All paths below start with `/v1`. `GET /ready` checks the server itself.
+
+Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `movie:123`, `tv:42` & `episode:42:1:3` for show, season & episode.
+
+| Request | Use |
+| --- | --- |
+| **Connect** | |
+| `GET /server/info` | Name, version, API version & TLS status with the certificate fingerprint. No sign-in |
+| `POST /connection/pair` | Sign in with a PIN & device details |
+| `POST /connection/requests` | Ask a signed-in device for approval. Poll `GET /connection/requests/{id}` for the result |
+| `DELETE /connection` | Sign out |
+| **Account** | |
+| `GET /account/status` | Current profile & connection |
+| `PUT /account/pin` | Change your own PIN in Catro on iPhone, iPad or Mac. Signs out the profile's other devices. The dashboard can change anyone's PIN under **People** |
+| `GET`, `PUT`, `DELETE /account/photo` | Profile photo, a base64 JPEG up to 512 KiB |
+| `POST /account/devices/approve`, `/deny` | Answer another device's six-digit code |
+| `POST /account/reset` | Clear history, watchlist & alert settings |
+| `GET`, `PUT /account/notifications` | Alert settings |
+| `PUT /account/notifications/inbox` | Collect & acknowledge alerts |
+| `DELETE /account/notifications/device` | Stop alerts on this device |
+| **Browse** | |
+| `GET /catalog` | Available titles & shelves. `?since=VERSION` returns changes |
+| `GET /content?q=TEXT` | Search titles, people & collections. Includes titles that may be unavailable unless the server hides them |
+| `GET /content?key=KEY` | Details, seasons & playable versions |
+| `GET /content?key=KEY&view=sources` | Playable versions & any active server preparation for a movie or episode |
+| `GET /content?key=KEY&view=preparation` | Last reported preparation status for the movie or episode, without a new search |
+| `POST /content/downloads` | Check up to 32 episodes of one season, streamed as NDJSON |
+| `GET /collections/{id}`, `/people/{id}` | Movie collection, or a person's credits |
+| `GET /watchlist`, `PUT /watchlist/{key}` | Read or change the watchlist |
+| **Play** | |
+| `POST /playback/resolve` | Get a temporary link for a version |
+| `GET`, `POST /progress` | Read changes or report positions |
+| `POST /progress/keep-alive` | Hold a paused video open near its end |
+| `GET /history` | Recently finished titles |
+| `GET`, `POST /playback/presence` | What the profile's devices are playing |
+| `POST /playback/presence/{session}/takeover` | Continue on this device |
+| `GET /changes` | Wait up to 25 seconds for something to change |
+
+### Errors
+
+```json
+{ "error": { "code": "VERSION_UNAVAILABLE", "message": "…", "retryable": false, "userMessage": "…" } }
+```
+
+Show `userMessage` to the viewer & follow `retryable` & the `Retry-After` header. `VERSION_UNAVAILABLE` means only that version failed, so try another.
+
+### Playback
+
+1. Load the versions with `GET /content?key=KEY`.
+2. Send `{"key": "movie:123", "versionId": "…"}` to `/playback/resolve`.
+3. Open the returned link exactly as it is. Don't save it, log it or send it the session token.
+4. If the link fails or expires, resolve again with `refresh: true`.
+
+Add `automatic=true` to a content request to get versions in the best order for the device. `audioLanguage`, `maxHeight`, `supportsHDR` & `preferHDR` refine it.
+
+### Server preparation
+
+An existing version stays playable while another is being prepared. During a background import, a source list can include a `preparation` object:
+
+```json
+{
+  "availability": "unavailable",
+  "sources": [],
+  "preparation": { "state": "transferring", "progress": 0.67 }
+}
+```
+
+The state is `queued`, `preparing`, `transferring` or `processing`. `progress` is optional & runs from 0 to 1. It can reach 1 before the library has verified the file, so take what's playable from `availability` & `sources`, not from the fraction.
+
+While the title is on screen & has an active preparation, check `view=preparation` about every 15 seconds. It needs a session & returns only the `preparation` object of the oldest active import for that movie or episode. `{"preparation":null}` means there's no active import: the job may have finished, failed or been cancelled, so refresh the sources once to see what's playable.
+
+### Progress
+
+- Report every 10 seconds & after seeking. Send `stopped: true` on exit & `completed: true` at the end.
+- Keep unsent updates with their original time & send up to 100 at once. The newest time wins.
+- A video counts as finished if you stop near its end: the last 8% of a film, because film credits run longer, or the last 5% of anything else. The window is between 2 & 10 minutes long. `GET /progress?since=VERSION` returns the rule as `finishWindow`. Videos of two minutes or less have no such window.
+- While paused inside that window, call `/progress/keep-alive` every 15 seconds, & send the window you use as `finishWindowSeconds` with each update. Sphynx finishes a video whose player goes quiet there for 35 seconds, which allows for a missed call. Without `finishWindowSeconds` it never does.
+- Send `hidden: true` to remove a title from Continue Watching without losing its position.
+- Each reset raises the profile's `generation`. Send it as `X-Profile-Generation` when you write progress, the watchlist or alert settings. On a 409 `PROFILE_RESET`, drop local history & queued updates, then load everything again.
+
+### Staying up to date
+
+Send the last versions you have to `/changes?catalog=…&progress=…&presence=…&wait=25`. It answers as soon as one differs, or after the `wait` you asked for, & you then reload the changed part from its usual path. `/catalog` & `/watchlist` support ETags.
+
+Sphynx doesn't push alerts. Catro collects them while it's open & when iOS allows a background refresh. An alert expires after seven days.
+
+## Development
+
+You need Node.js 26 & OpenSSL. `npm run dev` restarts the server whenever a source file changes.
+
+```sh
+npm ci
+npm run dev
+npm run check
+```
+
+`npm run check` runs type checking, the tests & the API schema comparison, & checks that the built files in `extension_examples` match their source. After changing a route, run `npm run --silent openapi > docs/openapi.json`.
+
+After changing an included extension, run `npm run extensions` & restart. After changing the NAS import example, raise the version in its `manifest.json`, run `npm run examples` & commit the new `.sphynx` file. A change to shared code can also put that file out of date, & the check tells you.
+
+To try your changes in Docker, build an image from your clone:
+
+```sh
+docker build -t sphynx-server --build-arg SPHYNX_BUILD=$(( $(cat SPHYNX_BUILD_BASE) + $(git rev-list --count HEAD) )) .
+```
+
+Then set `image: sphynx-server` in `compose.yml` & run `docker compose up -d --wait` on the same machine. `SPHYNX_BUILD` is the build number. An image has no Git history to count, so without it the dashboard shows `0.4.0` instead of a number such as `0.4.0.57`.
+
+Pull requests are welcome. Run the tests first & say what you tested.
+
+## Releasing
+
+A push to `main` that changes `SPHYNX_VERSION` publishes a release with no further step. GitHub doesn't run the tests, so run them before pushing.
+
+1. Put the new number in `SPHYNX_VERSION`, then run `npm run --silent openapi > docs/openapi.json` to update the API document.
+2. In `CHANGELOG.md`, change `[Unreleased]` to `[x.y.z] - YYYY-MM-DD` & add an empty `[Unreleased]` above it. Commit all three files as `Release x.y.z`.
+3. Run `npm run check`. Don't push if it fails.
+4. Push.
+
+The Release workflow builds the Docker image for `linux/amd64` & `linux/arm64`, pushes it to `ghcr.io/rootbloader/sphynx` as `x.y.z` & `latest`, then publishes the GitHub release with that changelog section. The build number starts at 7 and increases with each commit.
+
+Each [release](https://github.com/RootBloader/sphynx/releases) includes `sphynx-debian-sources.tar` with the Debian source packages for both platforms. The workflow reads the installed versions from the same Docker stage as the server and stops before pushing the image if a source package is missing. The archive contains one copy when both platforms match.
+
+If the image fails to build, nothing is published. While the section still says `Unreleased`, the workflow stops without publishing. It also fails if the section is empty, if `docs/openapi.json` has another version or if a newer version is already released. Fix the cause, push, then run the workflow by hand from the Actions tab, because a push that leaves `SPHYNX_VERSION` alone doesn't start it.
+
+## License
+
+© 2026 Thomas Finnell. Sphynx is available under the [MIT License](LICENSE). [NOTICE](NOTICE) covers the libraries it includes.

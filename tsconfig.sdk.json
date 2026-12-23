@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false, "declaration": true, "emitDeclarationOnly": true, "rewriteRelativeImportExtensions": true,
+    "rootDir": ".", "outDir": "sdk/dist"
+  },
+  "include": [],
+  "files": ["sdk/src/index.ts", "sdk/src/testing.ts"]
+}

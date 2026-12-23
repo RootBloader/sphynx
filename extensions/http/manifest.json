@@ -1,0 +1,45 @@
+{
+  "manifestVersion": 1,
+  "id": "http",
+  "name": "Web folder",
+  "version": "2.0.0",
+  "description": "Play videos from a web folder that lists its files, such as nginx, Apache or Caddy.",
+  "author": "Sphynx",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "folder",
+      "name": "Web folder",
+      "service": "Web folder",
+      "description": "A folder on a website that lists its files and opens without a password.",
+      "storage": { "kinds": ["http"], "links": "reusable", "delivery": "Direct HTTPS link" },
+      "settings": [
+        {
+          "key": "root", "type": "url", "label": "Folder address", "required": true,
+          "placeholder": "https://files.example.org/videos/",
+          "help": "Must start with https:// because Catro plays HTTPS links only. Anyone with a file’s address can open it, and password-protected folders don’t work. The server should support range requests, or skipping through a video may fail."
+        },
+        {
+          "key": "format", "type": "select", "label": "List format", "default": "auto", "advanced": true,
+          "help": "Automatic works for most servers.",
+          "options": [
+            { "value": "auto", "label": "Automatic" },
+            { "value": "html", "label": "Web page", "help": "A folder page from nginx, Apache, Caddy or a similar server." },
+            { "value": "json", "label": "JSON folder list", "help": "JSON listings from nginx or Caddy." },
+            { "value": "manifest", "label": "Index file", "help": "The address of a JSON file that names every video and, if needed, its permanent HTTPS address." }
+          ]
+        }
+      ],
+      "errors": {
+        "auth": {
+          "message": "The web folder refused access. Check the Sphynx dashboard for details.",
+          "fix": "Turn on folder listing and use an address that opens without a password."
+        },
+        "configuration": { "fix": "Use an https:// address that lists at least one video. Folders can hold up to 10,000 videos in 1,000 folders." },
+        "invalid_response": { "fix": "Check that the address opens a list of files in a browser." },
+        "link": { "fix": "Check that the file opens over HTTPS in a browser without signing in." }
+      }
+    }
+  ]
+}

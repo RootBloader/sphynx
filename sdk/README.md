@@ -1,0 +1,69 @@
+# Sphynx extension SDK
+
+An extension describes its integrations in `manifest.json` & implements them with `defineExtension` in `src/index.ts`. Set `manifestVersion` to 1 & `protocol` to 2. Match each integration key in the code to its ID in the manifest. The dashboard generates a form for the settings & passes them to the integration in `ctx.settings`.
+
+Start with [JSON library](examples/json-library) for storage or [release filter](examples/release-filter) for hooks, tasks & events. In the Sphynx repository, build an example with Node 26 or later.
+
+```sh
+npm run extension -- build sdk/examples/json-library --out /tmp/packages
+npm run extension -- check /tmp/packages/json-library.sphynx
+```
+
+To use the SDK in another project, run `npm run sdk` & `npm pack ./sdk` in the Sphynx repository. Install the resulting package in your own project. There, use `npx sphynx-extension build .` to create the `.sphynx` file & `connectExtension` from `@sphynx/extension-sdk/testing` to exercise your integration in memory.
+
+## Limits at run time
+
+Sphynx starts each extension as its own Node process with 256 MB of heap & none of Sphynx's environment variables. The process can use the network. It can't write files or start other programs, & it reads only its own folder unless the manifest sets `"access": { "files": true }`, which the dashboard shows before anyone installs it. Save values that must survive a restart with `ctx.state`.
+
+Log lines & `ExtensionError` messages go to the server log, so keep credentials, private addresses & raw service responses out of them.
+
+A discovery source gets up to 60 searches a minute. `requestsPerMinute` in the `discovery` part of the manifest sets another `default` & `max`, up to 3,000. To let the administrator choose, also add a number setting with the key `requestsPerMinute`.
+
+## Discovery and acquisition
+
+Suppose you write an extension that adds public domain films from archive.org to a library, & one film has the ID `film-42`. Its discovery integration returns this ID as `releaseId` alongside a name & optional size. Its acquisition integration knows how to import that film. Give both the same `namespace` so Sphynx knows they share IDs & can distinguish this `film-42` from another service's `film-42`.
+
+```json
+{
+  "id": "archive",
+  "name": "Archive",
+  "description": "Import a public domain film from archive.org.",
+  "discovery": { "namespace": "example.archive" },
+  "acquisition": { "namespace": "example.archive", "requests": true, "cancel": true }
+}
+```
+
+A namespace starts with a lowercase letter & has up to 64 lowercase letters, digits, dots, underscores & hyphens. It decides which values `releaseId` can have:
+
+| | With a namespace | Without one |
+| --- | --- | --- |
+| Shared with | Integrations that use the same namespace | Every other integration that has none |
+| Length | 1 to 128 characters | 8 to 64 characters |
+| Characters | ASCII letters, digits, dots, underscores & hyphens | ASCII letters & digits, but not all zeros |
+| Upper & lower case | Different IDs | The same ID |
+
+Saved playback positions depend on these values. Keep the namespace, IDs & storage references the same between versions of your extension. Searching must have no side effects.
+
+### Choose what the importer offers
+
+Set `check` in the acquisition manifest if the service can verify immediate playback. Implement `acquisition.check(ctx, releaseIds)` & return only the IDs that can be added & played right away. A service that takes time to prepare every file can omit it.
+
+Set `requests: true` for a dedicated background importer. To require opt-in, set `requests` to a setting key such as `"allowSlowImports"` instead, & declare that key as a non-inherited `toggle` on the same integration with `default: false`. Sphynx offers this importer only after the administrator saves the toggle as true. Check the setting & the mode in `add` too.
+
+### Implement the methods
+
+| Method | What it does |
+| --- | --- |
+| `add(ctx, { releaseId, mode })` | Starts the import & returns a receipt. Only `mode: "import"` permits a background transfer. For `"playback"`, fail if the version is no longer immediately available |
+| `status(ctx, { releaseId, receipt })` | Reports `queued`, `preparing`, `transferring`, `processing`, `ready`, `failed` or `cancelled`, with `progress` as a fraction from 0 to 1 when known |
+| `cancel(ctx, { releaseId, receipt })` | Cancels the job. Declare `cancel` in the manifest if the service supports it, & throw an `ExtensionError` if the service refuses |
+
+A receipt must still work after a restart. Include a durable job ID in it, & the expected file paths & sizes when available. Keep tokens, passwords & private links out. `add` must be safe to repeat if a connection drops.
+
+Report `processing` if the transfer is complete but the file is still being prepared. Signed-in devices can read the active phase & fraction without contacting your integration. A cancelled `ctx.signal` ends only that particular call, not the job.
+
+### Deliver the file
+
+For an independent destination, publish complete files into the configured library. Sphynx matches the destination listing with the expected files before it offers playback.
+
+If your importer adds files to a library in the same extension, declare it in `destinations` & use the same account & address for both, or the import lands where the library can't see it. Return the exact `item` reference & implement `storage.get`. Keep its `contentId` equal to the original `releaseId` within the same namespace.

@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 1,
+  "id": "webdav",
+  "name": "WebDAV",
+  "version": "2.0.0",
+  "description": "Play videos from a WebDAV folder, including Nextcloud.",
+  "author": "Sphynx",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "folder",
+      "name": "WebDAV folder",
+      "service": "WebDAV",
+      "description": "A folder on Nextcloud, ownCloud or another server that speaks WebDAV.",
+      "storage": { "kinds": ["webdav"], "links": "single-use", "delivery": "Temporary direct link", "refresh": { "default": 1 }, "revision": true },
+      "settings": [
+        {
+          "key": "root", "type": "url", "label": "Folder address", "required": true,
+          "placeholder": "https://cloud.example.org/remote.php/dav/files/user/Films/",
+          "help": "Must start with https:// and contain at least one video. In Nextcloud, find the WebDAV address under Files settings, then add your folder."
+        },
+        {
+          "key": "mode", "type": "select", "label": "Server type", "default": "nextcloud",
+          "options": [
+            { "value": "nextcloud", "label": "Nextcloud", "help": "Asks Nextcloud for a temporary download link." },
+            { "value": "redirect", "label": "Other server with temporary links", "help": "The server must answer each file request with a redirect to a temporary HTTPS link. Most plain WebDAV servers don’t." }
+          ]
+        },
+        { "key": "username", "type": "text", "label": "Username", "requiredWhen": { "key": "mode", "value": "nextcloud" }, "help": "A read-only account is best." },
+        { "key": "password", "type": "secret", "label": "App password", "requiredWhen": { "key": "mode", "value": "nextcloud" }, "help": "Create one in Nextcloud under Settings, then Security. Don’t use your main password." }
+      ],
+      "errors": {
+        "auth": { "fix": "Check the username and app password in Sources. Your normal password may not work here." },
+        "configuration": { "fix": "Check the WebDAV folder address and folder limits in Sources." }
+      }
+    }
+  ]
+}

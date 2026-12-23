@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 1,
+  "id": "release-filter",
+  "name": "Release filter",
+  "version": "2.0.0",
+  "description": "Hides versions by words in their name and lists smaller files first.",
+  "author": "Example",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "filter",
+      "name": "Release filter",
+      "description": "Changes which versions people can choose, for every source.",
+      "single": true,
+      "settings": [
+        { "key": "words", "type": "text", "label": "Hide versions containing", "placeholder": "sample, trailer", "help": "Separate words with commas. Your own libraries are never hidden." },
+        { "key": "smallestFirst", "type": "toggle", "label": "Smallest file first", "default": false }
+      ],
+      "hooks": [{ "name": "discovery.results", "order": 50 }, { "name": "sources.order", "order": 50 }],
+      "events": ["acquisition.completed"],
+      "tasks": [{ "id": "summary", "name": "Log a daily summary", "everyMinutes": 1440 }],
+      "actions": [{ "id": "reset", "label": "Reset the count", "help": "Starts counting hidden versions from zero." }]
+    }
+  ]
+}

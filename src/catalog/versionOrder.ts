@@ -1,0 +1,82 @@
+import type { Source } from '../contracts.ts';
+
+export interface VersionPreferences {
+  automatic?: boolean;
+  audioLanguage?: string;
+  maxHeight?: number;
+  preferHDR?: boolean;
+  supportsHDR?: boolean;
+}
+
+// Use explicit audio labels only. A title, subtitle tag or country is not audio evidence.
+const languages = new Map<string, string>();
+for (const group of [
+  'en eng english', 'es spa spanish', 'fr fra fre french', 'de deu ger german',
+  'it ita italian', 'pt por portuguese', 'ja jpn japanese', 'ko kor korean',
+  'zh zho chi chinese', 'hi hin hindi', 'ar ara arabic',
+]) {
+  const tags = group.split(' ');
+  for (const tag of tags) languages.set(tag, tags[0]!);
+}
+
+function languageScore(name: string, preference?: string) {
+  if (!preference) return 0;
+  const primary = preference.toLowerCase().split('-')[0]!;
+  const desired = languages.get(primary) ?? primary;
+  const file = name.split(/[\\/]/).at(-1)!.toLowerCase();
+  const labels = file.matchAll(/\baudio[ ._:=\-]+([a-z]{2,8}(?:[-_][a-z]{2,4})?(?:\s*[,/+&]\s*[a-z]{2,8}(?:[-_][a-z]{2,4})?)*)\b/g);
+  let known = false;
+  for (const label of labels) {
+    for (const tag of label[1]!.split(/\s*[,/+&]\s*/)) {
+      const code = tag.split(/[-_]/)[0]!;
+      if ((languages.get(code) ?? code) === desired) return 2;
+      if (languages.has(code)) known = true;
+    }
+  }
+  return known ? 0 : 1;
+}
+
+// Rank a response copy. Catalog and discovery caches are shared by devices with
+// different displays. Ordering must never register a file or change availability.
+export function orderVersions<T extends { sources: Source[]; runtimeMinutes?: number | null }>(result: T, prefs: VersionPreferences) {
+  if (!prefs.automatic) return result;
+  const range = prefs.preferHDR ?? (prefs.supportsHDR === false ? false : undefined);
+  const playable = result.sources.filter(s =>
+    (s.availability === 'ready' && s.libraryFileId != null) ||
+    (s.availability === 'instant' && s.libraryFileId == null));
+  // The quality limit is a preference. With nothing at or below it, the closest tier
+  // above comes first (the smallest known height; unknown heights only when no height
+  // is known), the other versions follow in the usual order so the picker stays
+  // complete, and the client tells the viewer.
+  const limited = prefs.maxHeight === undefined ? playable
+    : playable.filter(s => s.height != null && s.height <= prefs.maxHeight!);
+  const closest = Math.min(...playable.flatMap(s => s.height == null ? [] : [s.height]));
+  const inTier = (s: Source) => s.height == (Number.isFinite(closest) ? closest : null);
+  const candidates = limited.length ? limited
+    : [...playable.filter(inTier), ...playable.filter(s => !inTier(s))];
+  const tierSize = limited.length ? limited.length : playable.filter(inTier).length;
+  const scored = candidates.map(source => {
+    const format = ['DV', 'HDR10+', 'HDR10', 'HLG', 'HDR'].findIndex(f => source.formats?.includes(f));
+    const lossless = source.audio?.some(a => ['truehd', 'dts-hd-ma', 'flac', 'dts-x'].includes(a));
+    // A season bundle's byte count cannot estimate the bitrate of one episode.
+    const single = (source.episodes?.length ?? 0) <= 1;
+    const bitrate = single && source.sizeBytes && result.runtimeMinutes && result.runtimeMinutes > 0
+      ? source.sizeBytes * 8 / (60 * result.runtimeMinutes) : 0;
+    const score = [
+      languageScore(source.name, prefs.audioLanguage), source.height ?? 0,
+      Number(range === source.hdr), format >= 0 ? 5 - format : Number(source.hdr), bitrate,
+      Number(source.edition === 'remux'), Number(!!lossless), Number(!!source.audio?.includes('atmos')),
+      Number(source.availability === 'ready'), Number((source.episodes?.length ?? 0) <= 1), source.sizeBytes ?? 0,
+    ];
+    return { source, score };
+  });
+  const byScore = (a: { score: number[] }, b: { score: number[] }) => {
+    for (const [i, value] of a.score.entries()) {
+      const delta = b.score[i]! - value;
+      if (delta) return delta;
+    }
+    return 0;
+  };
+  const sorted = [...scored.slice(0, tierSize).sort(byScore), ...scored.slice(tierSize).sort(byScore)];
+  return { ...result, sources: sorted.map(item => item.source) };
+}

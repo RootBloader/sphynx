@@ -1,0 +1,14 @@
+node_modules
+data
+tests
+*.log
+.env
+extensions/dist
+extension_examples
+sdk/dist
+sdk/examples
+compose*.yml
+docker-compose.yml
+.git
+docs
+*.md
