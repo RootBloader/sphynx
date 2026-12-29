@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Continue Watching.** After you rewatch an episode, the next one in order comes up, even if you've already seen it. A show also stays there when you rewatch it after finishing or removing it, or when you leave an episode in its first 10 seconds.
+
 ## [0.4.1] - 2026-12-22
 
 - **Sign-in.** Five wrong PINs now lock sign-in for up to 25 minutes instead of 15.

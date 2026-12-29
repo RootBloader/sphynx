@@ -200,7 +200,7 @@ export async function progressRoutes(fastify: FastifyInstance, ctx: AppContext, 
       for (const { applied, record } of results) {
         const [kind, tmdb, season] = record.mediaKey.split(':');
         if (applied && kind === 'episode' && Number(season) > 0 && !record.hidden &&
-            (record.completed || record.positionSeconds === 0)) shows.add(Number(tmdb));
+            (record.completed || record.positionSeconds < 10)) shows.add(Number(tmdb));
       }
       if (shows.size) {
         const work = async () => {

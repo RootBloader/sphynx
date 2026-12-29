@@ -2,13 +2,14 @@ import type { PlayKey } from '../contracts.ts';
 import type { Database } from '../database/db.ts';
 import type { Row } from './tmdb.ts';
 
-// Rank actual viewing activity. A reset edits only its own episode, and a
-// finished special cannot advance (or displace) a regular season. Explicit
-// removals must still win, even at position zero.
+// Rank actual viewing activity. A reset, or a position under the 10 seconds a
+// resume needs, affects only its own episode. A finished special cannot advance
+// (or displace) a regular season. Explicit removals must still win, even at
+// position zero.
 export const queueActivity = `(
   p.hidden=1 OR p.media_key NOT LIKE 'episode:%' OR
   (p.completed=1 AND p.media_key NOT LIKE 'episode:%:0:%') OR
-  (p.completed=0 AND p.position_seconds>0)
+  (p.completed=0 AND p.position_seconds>=10)
 )`;
 
 // Regular episodes that aired shortly before watchlisting can still fill a gap.
@@ -61,26 +62,33 @@ export function seriesAnchor(db: Database, c: string, profile: string, tmdb: num
 
 // Both publication and discovery walk the same metadata ordering. Skip only
 // confirmed completions. A missing season needs metadata, never a guess.
+// `key` is the latest activity, so a removal further on is always older than it
+// and no longer applies.
 export function successor(db: Database, c: string, profile: string, row: Row, key: string, today: string):
   { playKey: PlayKey; resetAt: number | null; aired: boolean } | { loadSeason: number } | undefined {
   const parts = key.split(':');
   let season = Number(parts[2]), episode = Number(parts[3]);
   if (!season || !episode) return;
+  // An episode finished more than once is a replay, which continues in episode order
+  // like autoplay. Episodes finished with it, such as the rest of a combined file, stay finished.
+  const replay = db.get<{ at: number }>(
+    `SELECT max(watched_at) at FROM watch_history WHERE connection_id=:c AND profile_id=:profile
+       AND media_key=:key AND completed=1 HAVING count(*)>1`, { c, profile, key })?.at ?? null;
   for (;;) {
     const params = { id: row.id, season, episode };
-    const next = db.get<{ n: number; air_date: string | null; hidden: number | null; reset_at: number | null }>(
-      `SELECT e.episode_number n,e.air_date,p.hidden,
-         CASE WHEN p.completed=0 AND p.position_seconds=0 THEN p.watched_at END AS reset_at
+    const next = db.get<{ n: number; air_date: string | null; reset_at: number | null }>(
+      `SELECT e.episode_number n,e.air_date,
+         CASE WHEN p.completed=0 AND p.position_seconds<10 THEN p.watched_at END AS reset_at
        FROM episodes e
        LEFT JOIN playback_progress p ON p.connection_id=:c AND p.profile_id=:profile
          AND p.media_key=:prefix||e.season_number||':'||e.episode_number
        WHERE e.title_id=:id AND e.season_number=:season AND e.episode_number>:episode
-         AND (p.completed IS NOT 1 OR p.hidden=1 OR e.air_date>:today)
+         AND (p.completed IS NOT 1 OR p.watched_at<:replay OR e.air_date>:today)
        ORDER BY e.episode_number LIMIT 1`,
-      { ...params, c, profile, prefix: 'episode:' + row.tmdb_id + ':', today },
+      { ...params, c, profile, replay, prefix: 'episode:' + row.tmdb_id + ':', today },
     );
     if (next) {
-      if (next.hidden || (next.air_date && next.air_date > today)) return;
+      if (next.air_date && next.air_date > today) return;
       return { playKey: `episode:${row.tmdb_id}:${season}:${next.n}`, resetAt: next.reset_at, aired: !!next.air_date };
     }
     // Cross only a fully known season. Episode numbers need not be contiguous.
