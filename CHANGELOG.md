@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-28
+
 - **Continue Watching.** After you rewatch an episode, the next one in order comes up, even if you've already seen it. A show also stays there when you rewatch it after finishing or removing it, or when you leave an episode in its first 10 seconds.
 
 ## [0.4.1] - 2026-12-22
