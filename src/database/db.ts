@@ -17,11 +17,11 @@ export class Database {
   constructor(file: string) {
     this.file = file;
     if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
-    this.raw = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+    // The wait has to apply from the first statement. A server that is closing locks the file for a moment.
+    this.raw = new DatabaseSync(file, { enableForeignKeyConstraints: true, timeout: 5000 });
     this.raw.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -16384;

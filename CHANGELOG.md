@@ -9,6 +9,7 @@ What changes in each version of Sphynx, newest first.
 - **Logs.** Each event is one line with its time, level & source, in color in a terminal & in `docker compose logs`. `SPHYNX_LOG_LEVEL` & `SPHYNX_LOG_FORMAT` change how much it shows & whether it's color, plain text or JSON.
 - **Quieter logs.** API requests are listed only at the `debug` level, except those answered with 401, 403, 429 or a 5xx error.
 - **Startup problems.** If a port is taken or not allowed, Sphynx names the port & the command that changes it.
+- **Quick restarts.** Sphynx waits up to 5 seconds for a server that is still closing the database. Until now, it gave up at once.
 - **One server per folder.** A second server on the same data folder now exits instead of overwriting the first one's settings.
 
 ## [0.5.0] - 2026-12-30

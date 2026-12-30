@@ -153,7 +153,9 @@ async function start({ dir, port, log, offline = false, restored, restore }: Sta
 /** Why Sphynx can't start, for someone who can fix it. */
 export function startProblem(error: unknown, dashboardPort: number): string {
   if (error instanceof ConfigError || error instanceof SchemaError) return error.message;
-  const { code, port } = error as { code?: string; port?: number };
+  const { code, port, errcode } = error as { code?: string; port?: number; errcode?: number };
+  // 5 is SQLITE_BUSY.
+  if (errcode === 5) return 'Another program is using the database in the data folder.';
   if (port && (code === 'EADDRINUSE' || code === 'EACCES')) {
     const why = code === 'EACCES' ? `Sphynx isn’t allowed to open port ${port} here.` : `Another program is using port ${port}.`;
     return `${why} Choose another one with ${port === dashboardPort ? '“npm start -- --admin-port 8789”' : '“./sphynx set port 8787”'}.`;

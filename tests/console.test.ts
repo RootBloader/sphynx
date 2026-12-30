@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { claimFolder } from '../src/config/lock.ts';
 import { runConsole } from '../src/console/run.ts';
+import { Database } from '../src/database/db.ts';
 import type { Terminal } from '../src/console/terminal.ts';
 import { silentLogger } from '../src/logging.ts';
 import { openServer } from '../src/server.ts';
@@ -213,4 +215,14 @@ test('one program at a time may change a data folder', t => {
   assert.ok('release' in next);
   assert.deepEqual(claimFolder(dir, 8788), { port: null });
   next.release();
+});
+
+test('opening the database waits for a program that is about to let go of it', async t => {
+  const file = path.join(dataFolder(t), 'app.db');
+  const other = spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'), db = new DatabaseSync(process.argv[1]);
+    db.exec('CREATE TABLE a (b); BEGIN EXCLUSIVE');
+    console.log('held');
+    setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);`, file]);
+  await new Promise(resolve => other.stdout.once('data', resolve));
+  new Database(file).close();
 });
