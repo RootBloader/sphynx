@@ -265,7 +265,7 @@ export const groups: Record<string, Record<string, Command>> = {
       async run(c) {
         const { jobs: list } = await c.state();
         return { data: list, text: c.list(list.map(j => [jobName(j.name), j.name, j.status === 'running' ? c.status('busy', 'Running') : j.failures ? c.status('warn', `Failed ${plural(j.failures, 'time')}`) : c.status('ok', 'On time'),
-          `ran ${ago(j.lastSuccess)}, next ${soon(j.next)}`]), 'No jobs yet.') };
+          `${j.lastSuccess ? `ran ${ago(j.lastSuccess)}` : 'not run yet'}, next ${soon(j.next)}`]), 'No jobs yet.') };
       },
     },
     'jobs run': {
