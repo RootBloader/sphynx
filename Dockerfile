@@ -46,6 +46,9 @@ FROM system AS server
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json SPHYNX_VERSION LICENSE NOTICE ./
+# The command line: docker compose exec sphynx sphynx status
+COPY sphynx ./
+RUN ln -s /app/sphynx /usr/local/bin/sphynx
 COPY migrations ./migrations
 COPY sdk/src ./sdk/src
 COPY src ./src

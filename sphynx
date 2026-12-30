@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+// The command line. Works from any folder, on the data beside this file.
+import path from 'node:path';
+
+process.env.SPHYNX_DATA_DIR ||= path.join(import.meta.dirname, 'data');
+await import('./src/console.ts');

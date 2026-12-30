@@ -25,10 +25,10 @@ npm start
 
 The first start opens the dashboard. Your settings, database & certificate go into a new `data` folder here, so leave this folder where it is; on macOS, moving it loses the encryption key.
 
-On Linux, a normal account often can't use port 941. Sphynx then exits with "Server startup failed. Check listener ports, storage and TLS." Choose a higher port & start again:
+On Linux, a normal account often can't use port 941. Sphynx then exits with "Sphynx isn't allowed to open port 941 here." Choose a higher port & start again:
 
 ```sh
-node src/console.ts set port 8787
+./sphynx set port 8787
 npm start
 ```
 
@@ -61,6 +61,8 @@ One file is enough. It downloads the published image, `ghcr.io/rootbloader/sphyn
    ssh -NT -L 127.0.0.1:8788:127.0.0.1:8788 user@server
    ```
 
+If you'd rather stay in the terminal, skip the tunnel & [set it up there](#in-the-terminal).
+
 The container restarts by itself after a crash, & whenever Docker starts. Your data is in a Docker volume, not in this folder.
 
 Docker at home needs no domain & no tunnel. Download the file as in step 1. In `compose.yml`, uncomment `- "941:941"` & remove the `caddy` service, its `caddy-data` volume & the `configs` section. Then start it as in step 3 & open the dashboard on the same computer.
@@ -75,6 +77,18 @@ Open the dashboard at <http://127.0.0.1:8788> right after the first start, becau
 4. A six-digit PIN for the first profile
 
 You can skip a step & finish it later. **Overview** lists what's left. Add other viewers under **People**, up to eight in all. Each gets their own PIN, watchlist & history.
+
+### In the terminal
+
+The command line does the same without a browser. Run these in the `sphynx` folder & answer the questions:
+
+```sh
+./sphynx setup
+./sphynx sources add
+./sphynx status
+```
+
+With Docker, use `docker compose exec sphynx sphynx` instead of `./sphynx`, such as `docker compose exec sphynx sphynx setup`. `./sphynx help` lists every command, & the [README](../README.md#configuration) explains the most common ones.
 
 ## 3. Connect Catro
 
@@ -117,11 +131,30 @@ Back up from the dashboard, under **Settings → Backups**.
 | **Back up now** | Saves a copy on the server. Choose **Restore** next to it to go back. It only works on this server, because it doesn't include the encryption key |
 | **Download backup** | One file with your settings, people, watch history, catalog, keys, certificate & extensions. It works on any server. Videos aren't included. Keep it somewhere safe |
 
-The downloaded file is locked with your administrator password from that moment. Without that password, it can't be opened.
+In the terminal, `./sphynx backup` does the first & `./sphynx backup FILE` the second. The file is locked with your administrator password from that moment. Without that password, it can't be opened.
 
 **Download a file now & then.** The settings are encrypted, & if the server's disk or Docker volume is lost, its key & every copy on it go too. Sphynx makes backups by itself only before an update changes the database, before a catalog rebuild & before a restore, & all of those stay on the same server.
 
-To restore on a new server, open its dashboard, choose **Restore from a backup** on the first page & select the file. On a server that's already set up, use **Settings → Backups → Restore from a file**. Sphynx saves the current state first, then restarts. Devices stay signed in if the server keeps the same address.
+To restore on a new server, open its dashboard, choose **Restore from a backup** on the first page & select the file. On a server that's already set up, use **Settings → Backups → Restore from a file**. In the terminal, run `./sphynx restore FILE` on either. Sphynx saves the current state first, then restarts. Devices stay signed in if the server keeps the same address.
+
+### Files in Docker
+
+The dashboard downloads & uploads files through your browser, so nothing extra is needed there. The command line only sees files inside the container. Save a backup in `/data`, then copy it out & delete the copy inside:
+
+```sh
+docker compose exec sphynx sphynx backup /data/my.sphynxbackup
+docker compose cp sphynx:/data/my.sphynxbackup .
+docker compose exec sphynx rm /data/my.sphynxbackup
+```
+
+To restore one, send it in first. `docker compose cp` would make root its owner, & Sphynx, which doesn't run as root, couldn't open it.
+
+```sh
+docker compose exec -T sphynx sh -c 'cat > /data/my.sphynxbackup' < my.sphynxbackup
+docker compose exec sphynx sphynx restore /data/my.sphynxbackup
+```
+
+The first of these also works for an extension's `.sphynx` file, followed by `sphynx extensions install`.
 
 ## Update
 
@@ -149,6 +182,8 @@ This deletes your settings, people & watch history. Your videos stay where they 
 
 ## If something is wrong
 
+`./sphynx status` lists what needs attention, & `./sphynx activity` what happened recently. The [log](../README.md#logs) has more: at home it's in the terminal that runs Sphynx, & with Docker, `docker compose logs -f sphynx` shows it.
+
 | Problem | Try this |
 | --- | --- |
 | The dashboard says "Use the local dashboard" | Open exactly <http://127.0.0.1:8788>, & use port 8788 on both sides of the SSH tunnel. |
@@ -158,5 +193,5 @@ This deletes your settings, people & watch history. Your videos stay where they 
 | A video is missing | Under **Sources**, follow the link to review unrecognized videos. It shows why each file wasn't matched. Clear names work best: `Movie (2020).mkv` or `Show (2020) S01E02.mkv`. |
 | New videos take too long to appear | Open the library under **Sources** & choose **Scan now**, or shorten its interval. |
 | Someone forgot their PIN | Set a new one under **People**. Their devices must sign in again. |
-| You forgot the administrator password | Stop the server, run `node src/console.ts admin`, then start it again. With Docker, run `docker compose stop sphynx`, then `docker compose run --rm sphynx node src/console.ts --data-dir /data admin`, then `docker compose up -d`. |
+| You forgot the administrator password | Run `./sphynx password`, or with Docker, `docker compose exec sphynx sphynx password`. The server can keep running. |
 | The server says "Encryption key missing" | If you moved the folder on macOS, move it back. Otherwise rename `data`, start again & choose **Restore from a backup** with a file you downloaded. |

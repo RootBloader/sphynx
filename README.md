@@ -72,6 +72,7 @@ The dashboard answers to that one address. Anything else, including `localhost` 
 | [src/extensions](src/extensions/) | Runs & supervises extensions |
 | [src/config](src/config/) | Encrypted settings, profiles & keys |
 | [src/admin](src/admin/), [public](public/) | Dashboard |
+| [src/console](src/console/) | Command line, which uses the dashboard's own routes |
 | [migrations](migrations/) | The database schema, & later changes applied in order at startup |
 
 ### Libraries
@@ -108,25 +109,35 @@ A source gets up to 60 requests a minute unless its extension sets another limit
 
 ### Configuration
 
-Use the dashboard, or stop the server & use the console from the `sphynx` folder. Secrets are typed at a hidden prompt.
+Everything the dashboard does also works from the command line while the server runs. With the server stopped, you can still change settings, people, sources & extensions, or restore a backup. At home, run `./sphynx` in the `sphynx` folder; on Windows, that's `node sphynx`. With Docker, run this in the folder with `compose.yml`:
+
+```sh
+docker compose exec sphynx sphynx status
+```
+
+A command that takes a FILE needs it inside the container, in `/data`. The guide shows how to [copy one in or out](docs/GUIDE.md#files-in-docker).
 
 | Command | Use |
 | --- | --- |
-| `node src/console.ts setup` | Set the administrator, first PIN & TMDB token |
-| `node src/console.ts inspect` | Show settings & IDs, with secrets hidden |
-| `node src/console.ts admin` | Reset the administrator password |
-| `node src/console.ts profile add NAME` | Add a viewer. Also `pin`, `rename` & `remove` with an ID |
-| `node src/console.ts set port 941` | Change a setting listed by `inspect` |
-| `node src/console.ts export-key FILE` | Save the encryption key, locked with a passphrase of 16 or more characters. `restore-key FILE` puts it back |
-| `node src/console.ts help` | List every command |
+| `./sphynx status` | What's running, what needs attention & how each source is doing |
+| `./sphynx setup` | Choose the administrator password, the first PIN & the TMDB token |
+| `./sphynx sources add` | Connect a library or another source. Sphynx asks for each setting |
+| `./sphynx scan` | Look for new files now. Add a library's name to scan only that one |
+| `./sphynx files` | List the videos that weren't recognized & why |
+| `./sphynx people add NAME` | Add a viewer. `people pin NAME` changes a PIN |
+| `./sphynx set port 8787` | Change a setting. `settings` lists all of them with their limits |
+| `./sphynx password` | Replace the administrator password, also when you forgot it |
+| `./sphynx extensions install FILE` | Install or update an extension |
+| `./sphynx backup FILE` | Save everything in one file. `restore FILE` puts it back |
+| `./sphynx help` | List every command. `help sources` shows only those about sources |
 
-With Docker, the console is inside the image. Run it from the folder with `compose.yml`, with `docker compose run --rm sphynx` in front & `--data-dir /data` added:
+A name can be shortened: `./sphynx sources test mov` finds the source called Movies. Leave the name out to pick from a list. Sphynx asks before it removes anything, & always asks for passwords, PINs & keys at a hidden prompt, because your shell saves the commands you type.
 
-```sh
-docker compose run --rm sphynx node src/console.ts --data-dir /data inspect
-```
+For scripts, `--json` prints the data instead of a table, `--yes` answers the "Are you sure?" questions & a failed command exits with code 1.
 
-Add `--data-dir PATH` to keep data somewhere other than `data/`. `npm start -- --data-dir PATH` uses the same folder. Run one server per data folder, because two would overwrite each other's work.
+The console needs no administrator password. It proves to the server that it can read the encryption key, so run it from the account that runs Sphynx.
+
+Data is in `data/`, beside the `sphynx` file. To keep it somewhere else, set `SPHYNX_DATA_DIR`, or add `--data-dir PATH` to both `npm start --` & `./sphynx`. A second server on the same folder waits 10 seconds for the first to stop, then exits.
 
 | Variable | Use |
 | --- | --- |
@@ -164,7 +175,7 @@ The encryption key is kept apart from the database:
 | Windows | `data/.secrets/master.dpapi`, protected by DPAPI for the Windows account that runs Sphynx |
 | Linux & Docker | `data/.secrets/master.key` |
 
-**Without the key, the server won't start & nobody can recover its settings.** A file from **Download backup** contains the key, & so does one from `export-key`. Copies made by **Back up now** don't.
+**Without the key, the server won't start & nobody can recover its settings.** A file from **Download backup** contains the key, & so does one from `./sphynx key export FILE`. Copies made by **Back up now** don't.
 
 Sphynx always serves HTTPS with a certificate of its own, made on the first start, valid for 10 years & kept in `data/tls`. Catro accepts the first certificate it sees & from then on only that one. Sign in for the first time on a network you trust.
 
@@ -192,7 +203,7 @@ Node's permission model sets these limits. They catch mistakes & won't stop host
 
 The [SDK guide](sdk/README.md) covers discovery, acquisition & namespaces. Extensions use protocol 2.
 
-An extension is a folder with a `manifest.json` & `src/index.ts`. Copy [json-library](sdk/examples/json-library/) for a library, or [release-filter](sdk/examples/release-filter/) for hooks, events & tasks. Then build & check it from the root of this repository, & install the `.sphynx` file on the dashboard.
+An extension is a folder with a `manifest.json` & `src/index.ts`. Copy [json-library](sdk/examples/json-library/) for a library, or [release-filter](sdk/examples/release-filter/) for hooks, events & tasks. Then build & check it from the root of this repository, & install the `.sphynx` file on the dashboard or with `./sphynx extensions install FILE`.
 
 ```sh
 npm run extension -- build sdk/examples/json-library --out /tmp/packages

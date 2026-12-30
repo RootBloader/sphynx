@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Command line.** `./sphynx` does everything the dashboard does, such as `./sphynx sources add`, `scan`, `files` & `restore`. With Docker, it's `docker compose exec sphynx sphynx`. The server can keep running, & the earlier `node src/console.ts` commands still work.
+- **Forgotten password.** `./sphynx password` replaces the administrator password without stopping the server.
 - **Logs.** Each event is one line with its time, level & source, in color in a terminal & in `docker compose logs`. `SPHYNX_LOG_LEVEL` & `SPHYNX_LOG_FORMAT` change how much it shows & whether it's color, plain text or JSON.
 - **Quieter logs.** API requests are listed only at the `debug` level, except those answered with 401, 403, 429 or a 5xx error.
 - **Startup problems.** If a port is taken or not allowed, Sphynx names the port & the command that changes it.

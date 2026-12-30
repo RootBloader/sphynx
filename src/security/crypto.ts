@@ -72,3 +72,11 @@ export function safeEqual(a: string, b: string): boolean {
   const hb = createHash('sha256').update(b, 'utf8').digest();
   return timingSafeEqual(ha, hb);
 }
+
+/**
+ * Proof that a console on this computer can read the encryption key, for one dashboard session.
+ * The key itself is never sent, and an answer for one session is worthless in another.
+ */
+export function consoleProof(master: Buffer, session: string): string {
+  return createHmac('sha256', Buffer.from(hkdfSync('sha256', master, Buffer.alloc(0), 'sphynx-console-v1', 32))).update(session).digest('hex');
+}

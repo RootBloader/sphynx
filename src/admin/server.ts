@@ -17,9 +17,9 @@ import { hashPassword, verifyPassword, validatePreferences, type SettingsStore }
 import { adminPasswordMinimum, type StoredSettings } from '../management.ts';
 import { MAX_PACKAGE_BYTES } from '../../sdk/src/archive.ts';
 import { reportStorage } from '../extensions/storage.ts';
-import { safeEqual } from '../security/crypto.ts';
+import { consoleProof, safeEqual } from '../security/crypto.ts';
 import { reviewLibrary, retryLibraryFile } from './libraryDiagnostics.ts';
-import { activity } from './events.ts';
+import { activity, logOf } from './events.ts';
 import { createBackup, receiveBackup, stageSnapshot, stageUpload, WrongPassword, type Staged } from './backups.ts';
 import { dashboardText } from './alerts.ts';
 import { addCompanion, editIntegration, FieldError, invalid, orderSearch, removeIntegration, secret, testIntegration } from './integrations.ts';
@@ -30,7 +30,9 @@ export interface RestoreResult { id: string; error?: string }
 /** How the last restore went, and how to restart the server on a new one. */
 export interface Recovery { restored?: RestoreResult; restore: (staged: Staged, id: string) => void }
 
-type Session = { csrf: string; created: number; seen: number; admin?: string };
+/** `console` is someone at this computer who can read the encryption key, which opens everything a password does. */
+type Session = { csrf: string; created: number; seen: number; admin?: string; console?: boolean };
+const signedIn = (session?: Session) => !!session && (!!session.admin || !!session.console);
 type Body = Record<string, unknown>;
 const token = () => randomBytes(32).toString('hex');
 const denied = (): never => {
@@ -116,7 +118,7 @@ export function management(
       // Check who is asking before reading a large file.
       ...(route === 'package' && {
         bodyLimit: MAX_PACKAGE_BYTES,
-        onRequest: async (req: FastifyRequest) => { if (!sessions.get(cookieOf(req))?.admin) denied(); },
+        onRequest: async (req: FastifyRequest) => { if (!signedIn(sessions.get(cookieOf(req)))) denied(); },
       }),
       method: ['session', 'state', 'jobs'].includes(route) ? 'GET' : 'POST',
       url: '/admin/' + route,
@@ -129,15 +131,15 @@ export function management(
           if (now - x.seen > 1800000 || now - x.created > 28800000 || (x.admin && x.admin !== s.adminHash))
             sessions.delete(id);
         const cookie = cookieOf(req);
-        function rotate(admin?: string) {
+        function rotate(admin?: string, console?: boolean) {
           sessions.delete(cookie);
           // Visitors who never signed in go first, so they cannot push out the administrator.
           if (sessions.size >= 128) {
             const ids = [...sessions.keys()];
-            sessions.delete(ids.find(id => !sessions.get(id)!.admin) ?? ids[0]!);
+            sessions.delete(ids.find(id => !signedIn(sessions.get(id))) ?? ids[0]!);
           }
           const id = token(),
-            session = { admin, csrf: token(), seen: now, created: now };
+            session: Session = { admin, console, csrf: token(), seen: now, created: now };
           sessions.set(id, session);
           reply.header('Set-Cookie', 'sphynx_admin=' + id + '; HttpOnly; SameSite=Strict; Path=/admin');
           return session;
@@ -145,9 +147,9 @@ export function management(
         const session = sessions.get(cookie);
         if (route === 'session') {
           const x = session ?? rotate();
-          return { setup: !s.adminHash, authenticated: !!x.admin, csrf: x.csrf, restored: recovery?.restored };
+          return { setup: !s.adminHash, authenticated: signedIn(x), csrf: x.csrf, restored: recovery?.restored };
         }
-        if (!session || (!session.admin && route !== 'login' && !(route === 'restore' && !s.adminHash))) return denied();
+        if (!session || (!signedIn(session) && route !== 'login' && !(route === 'restore' && !s.adminHash))) return denied();
         if (route === 'jobs' || route === 'state') {
           const toolbar = {
             running: [...new Set([...ctx.services.scheduler.activeJobs(),
@@ -177,22 +179,31 @@ export function management(
             rotate();
             return { message: 'Signed out.' };
           }
+          if (route === 'login' && b.proof !== undefined) {
+            if (typeof b.proof !== 'string' || !safeEqual(b.proof, consoleProof(ctx.config.masterKey, session.csrf))) return denied();
+            rotate(s.adminHash, true);
+            return { message: 'Authenticated.' };
+          }
           if (route === 'login' || (route === 'settings' && b.password !== undefined)) {
             // On a new server, the first visitor chooses the password. Only this computer can open the dashboard.
-            if (s.adminHash) {
+            // The console can replace a forgotten one.
+            if (s.adminHash && !session.console) {
               if (attempts.blocked('admin')) return reply.code(429).send({ error: 'Try again in 15 minutes.' });
               attempts.fail('admin');
               const value = route === 'login' ? b.password : b.currentPassword;
-              if (typeof value !== 'string' || !await verifyPassword(value, s.adminHash))
+              if (typeof value !== 'string' || !await verifyPassword(value, s.adminHash)) {
+                logOf(db).warn({ source: 'Dashboard' }, 'Someone entered a wrong administrator password');
                 return reply.code(401).send({ error: 'Check your password.' });
+              }
             }
             if (!s.adminHash || route === 'settings') {
               s.adminHash = await hashPassword(password(b.password));
               store.write(s);
+              activity(db, 'Settings', 'Administrator password saved');
               sessions.clear();
             }
             attempts.release('admin');
-            rotate(s.adminHash);
+            rotate(s.adminHash, session.console);
             return { message: 'Authenticated.' };
           }
           if (route === 'backup-download') {
@@ -211,7 +222,7 @@ export function management(
             let staged: Staged;
             try {
               // Before setup, only a backup file with its password is proof enough.
-              staged = b.name !== undefined && session.admin ? await stageSnapshot(dataDir, b.name, masterKey)
+              staged = b.name !== undefined && signedIn(session) ? await stageSnapshot(dataDir, b.name, masterKey)
                 : await stageUpload(dataDir, typeof b.password === 'string' ? b.password : '', masterKey);
             } catch (error) {
               if (error instanceof ConfigError || error instanceof SchemaError) invalid(error.message, error instanceof WrongPassword ? 'password' : undefined);
@@ -335,7 +346,7 @@ export function management(
               if (a === 'backup') {
                 const folder = path.join(ctx.config.dataDir, 'backups');
                 mkdirSync(folder, { recursive: true, mode: 0o700 });
-                db.run('VACUUM INTO :file', { file: path.join(folder, 'dashboard-' + now + '.db') });
+                db.run('VACUUM INTO :file', { file: path.join(folder, `${session.console ? 'snapshot' : 'dashboard'}-${now}.db`) });
                 activity(db, 'Database', 'Backup saved');
                 return { message: 'Backup saved on the server.' };
               }
@@ -378,7 +389,7 @@ export function management(
     scope.post('/admin/backup-file', {
       onRequest: async req => {
         const session = sessions.get(cookieOf(req)), csrf = req.headers['x-csrf-token'];
-        if (!session || (!session.admin && store.read().adminHash)) return denied();
+        if (!session || (!signedIn(session) && store.read().adminHash)) return denied();
         if (typeof csrf !== 'string' || !safeEqual(csrf, session.csrf)) return denied();
         session.seen = Date.now();
       },
