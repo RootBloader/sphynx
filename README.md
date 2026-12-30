@@ -104,7 +104,7 @@ The [NAS import example](extension_examples/nas-import/) copies your own videos 
 
 The first discovery source is the primary. When someone opens a title, backups are searched if earlier sources found nothing playable; background checks for watchlisted titles use them too, unless you turn off **Use this backup for watchlist scanning**.
 
-A source gets up to 60 searches a minute unless its extension sets another limit. If the extension has a setting for this, match it to the rate your service allows.
+A source gets up to 60 requests a minute unless its extension sets another limit. If the source has a **Requests per minute** field, match it to the rate your service allows.
 
 ### Configuration
 

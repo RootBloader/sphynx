@@ -1,4 +1,4 @@
-import { PROTOCOL, reasons, type EventName, type HookName, type Reason, type SettingValue } from './protocol.ts';
+import { PROTOCOL, reasons, type EventName, type HookName, type Reason, type Settings, type SettingValue } from './protocol.ts';
 
 export interface SettingField {
   key: string;
@@ -15,13 +15,14 @@ export interface SettingField {
   options?: { value: string; label: string; help?: string }[];
   /** Hidden behind “Advanced” in the dashboard. */
   advanced?: boolean;
-  /** Show only while another field has this value. */
-  when?: { key: string; value: SettingValue };
+  /** Show only while another field has this value, or has any value at all. */
+  when?: { key: string; value: SettingValue } | { key: string; filled: true };
   /** Required only while another field has this value. */
   requiredWhen?: { key: string; value: SettingValue };
   /**
    * Acquisition only. When empty, use the same setting from the destination library if it
-   * belongs to this extension. Lets two integrations share one credential.
+   * belongs to this extension. Lets two integrations share one credential. A value saved
+   * here is ignored while `when` hides the field.
    */
   inherit?: boolean;
 }
@@ -47,13 +48,17 @@ export interface DiscoveryManifest {
   ids?: 'imdb'[];
   /** Supports `mode: 'title'` queries. */
   titleSearch?: boolean;
-  /** Calls a remote service, so background searches are spaced out. */
+  /** Calls a remote service. Older servers space out background searches because of it. The SDK now does that for every source with a limit. */
   remote?: boolean;
   /** `discovery.revision` changes when the source's contents change, as for a local file. */
   revision?: boolean;
   /** Every release names its exact TMDB movie or episode, so nothing is guessed from it. */
   exact?: boolean;
-  requestsPerMinute?: { default: number; max: number };
+  /**
+   * What the administrator can choose. Sphynx adds the form field and passes the choice in
+   * `settings.requestsPerMinute`. `tips` are advice for choosing.
+   */
+  requestsPerMinute?: { default: number; max: number; tips?: string[] };
 }
 export interface AcquisitionManifest {
   /** A shared identifier scheme. Set the same namespace on integrations that exchange IDs. */
@@ -170,6 +175,7 @@ function field(v: unknown, at: string, keys: Set<string>) {
     if (typeof v.default !== type) fail(`${what} has an invalid default.`);
   }
   for (const rule of [v.when, v.requiredWhen]) if (rule !== undefined && (!isObject(rule) || !keys.has(String(rule.key)))) fail(`${what} can only depend on an earlier setting.`);
+  if (isObject(v.when) && 'filled' in v.when && v.when.filled !== true) fail(`${what} can only depend on a filled setting with filled: true.`);
   keys.add(v.key);
 }
 
@@ -234,6 +240,7 @@ export function parseManifest(input: unknown): Manifest {
         if (!isObject(r)) return fail(`${at} request limit is invalid.`);
         whole(r.max, `${at} request limit`, 1, 3000);
         whole(r.default, `${at} default request limit`, 1, r.max as number);
+        for (const tip of list(r.tips, `${at} request limit tips`, 8)) text(tip, `${at} request limit tip`, 300);
       }
     }
     if (v.acquisition !== undefined) {
@@ -290,5 +297,23 @@ export function parseManifest(input: unknown): Manifest {
     if (storage.namespace !== i.acquisition?.namespace)
       fail(`Integration “${i.id}” must use the same namespace as its destination “${d}”.`);
   }
-  return manifest;
+  return { ...manifest, integrations: manifest.integrations.map(withLimitField) };
+}
+
+/** Every source with a choice of limit gets the same field, unless its manifest still declares its own. */
+function withLimitField(i: IntegrationManifest): IntegrationManifest {
+  const limit = i.discovery?.requestsPerMinute;
+  if (!limit || i.settings?.some(f => f.key === 'requestsPerMinute')) return i;
+  return { ...i, settings: [...i.settings ?? [], {
+    key: 'requestsPerMinute', type: 'number', label: 'Requests per minute', min: 1, max: limit.max, default: limit.default,
+    help: 'The total Sphynx aims for. Background checks use up to three quarters of it. Opening a title searches right away, even past this number, but it still counts: background checks wait until the budget recovers. At 1 a minute, opening five titles holds them for about 5 minutes. If the service itself asks for a pause, all searches stop until it ends.',
+    ...(limit.tips && { tips: limit.tips }),
+  }] };
+}
+
+/** Whether the form shows a setting, going by what was saved for this integration itself. */
+export function isShown({ when }: SettingField, saved: Settings, fields: readonly SettingField[]): boolean {
+  if (!when) return true;
+  const value = saved[when.key] ?? fields.find(f => f.key === when.key)?.default;
+  return 'filled' in when ? value !== undefined && value !== '' : value === when.value;
 }

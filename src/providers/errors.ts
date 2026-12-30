@@ -7,6 +7,7 @@ export type StorageReason =
   | 'plan'
   | 'bandwidth'
   | 'rate_limit'
+  | 'busy'
   | 'not_found'
   | 'unavailable'
   | 'invalid_response'
@@ -57,6 +58,12 @@ export const storageReasons: Record<StorageReason, ReasonInfo> = {
     status: 403, code: 'STORAGE_BANDWIDTH_EXCEEDED', outage: 'temporary',
     message: name => `${name} has reached its daily limit. Try again later.`,
     fix: name => `Playback resumes when the ${name} limit resets.`,
+  },
+  // Sphynx's own limit, so the service has no problem to report.
+  busy: {
+    status: 503, code: 'STORAGE_RATE_LIMITED', retryable: true, retryAfterSeconds: 15,
+    message: name => `${name} is rate limited. Try again in a moment.`,
+    fix: later,
   },
   rate_limit: {
     status: 503, code: 'STORAGE_RATE_LIMITED', retryable: true, retryAfterSeconds: 15, outage: 'temporary',

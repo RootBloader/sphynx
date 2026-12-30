@@ -88,6 +88,10 @@ export interface DiscoveryQuery {
   /** Free text to search for instead of the title and episode number. */
   text?: string;
   signal?: AbortSignal; priority: 'interactive'|'background';
+  /** Another try for a search that already had its turn. */
+  followUp?: boolean;
+  /** Told how long a search waited for room, which isn't time the source took. */
+  onWaited?: (ms: number) => void;
 }
 export interface ProviderResult {
   releaseId: string; name: string; authorized: boolean; libraryFileId?: number;
@@ -105,7 +109,7 @@ export interface ContentSourceProvider {
   name?: string;
   id: string; capabilities: readonly string[];
   test?(signal?: AbortSignal): Promise<void>;
-  titleSearch?: (term: string, limit: number, signal?: AbortSignal) => Promise<ProviderResult[]>;
+  titleSearch?: (term: string, limit: number, priority: DiscoveryQuery['priority'], signal?: AbortSignal) => Promise<ProviderResult[]>;
   search(query: DiscoveryQuery): Promise<ProviderResult[]>;
 }
 export type InspectPacks = (releaseIds: string[], direct: Candidate[]) => Promise<void>;

@@ -1,5 +1,5 @@
 import { ExtensionError } from '../../sdk/src/errors.ts';
-import type { IntegrationManifest, Manifest } from '../../sdk/src/manifest.ts';
+import { isShown, type IntegrationManifest, type Manifest } from '../../sdk/src/manifest.ts';
 import type { EventName, EventPayloads, HookName, HookPayloads, HostRequests, Settings } from '../../sdk/src/protocol.ts';
 import type { CallOptions, Handler } from '../../sdk/src/rpc.ts';
 import type { Database } from '../database/db.ts';
@@ -23,8 +23,11 @@ export function effectiveSettings(config: IntegrationConfig, pkg: Manifest, all:
   const library = all.find(c => c.id === config.destination && c.package === config.package && c.id !== config.id);
   const shared = library && manifest?.settings?.some(f => f.inherit) ? effectiveSettings(library, pkg, []) : undefined;
   const result: Settings = {};
-  for (const { key, inherit, default: fallback } of manifest?.settings ?? []) {
-    const own = config.settings[key];
+  const fields = manifest?.settings ?? [];
+  for (const field of fields) {
+    const { key, inherit, default: fallback } = field;
+    // Nobody can see or clear a hidden value, so it must not outweigh the library's.
+    const own = inherit && !isShown(field, config.settings, fields) ? undefined : config.settings[key];
     const value = own !== undefined && own !== '' ? own : (inherit ? shared?.[key] : undefined) ?? fallback;
     if (value !== undefined) result[key] = value;
   }
@@ -47,7 +50,7 @@ export class ExtensionHost {
   readonly #now: () => number;
   readonly #processes = new Map<string, ExtensionProcess>();
   readonly #logs = new Map<string, LogLine[]>();
-  readonly #busy = new Map<string, number>();
+  readonly #busy = new Map<string, { until: number; slots: number }>();
   readonly #progress = new Map<string, number>();
   #current: Desired = { integrations: [], packages: [] };
   #trials = 0;
@@ -91,7 +94,17 @@ export class ExtensionHost {
     const error = this.#processes.get(config.package)?.instanceError(config.id);
     return error && this.#storageError(config, error);
   }
-  busyUntil(instance: string) { return this.#busy.get(instance) ?? 0; }
+  busyUntil(instance: string) { return this.#busy.get(instance)?.until ?? 0; }
+  /** How many background requests fit now, as far as the extension said: none, one or more. */
+  backgroundSlots(instance: string) {
+    const room = this.#busy.get(instance);
+    return !room ? Infinity : room.until > this.#now() ? 0 : Math.max(1, room.slots);
+  }
+  /** Whether the running package keeps its own request limit. */
+  limitsItself(instance: string) {
+    const config = this.#find(instance);
+    return !!config && !!this.#processes.get(config.package)?.limitsItself;
+  }
   progress(instance: string) { return this.#progress.get(instance); }
   /** An extension says its library changed. Repeats within ten seconds become one. */
   onChanged?: (instance: string) => void;
@@ -379,7 +392,8 @@ export class ExtensionHost {
       'state.delete': p => { trial(p.instance)?.delete(key(p.key)); this.#db.run('DELETE FROM extension_state WHERE instance_id=:i AND key=:k', { i: own(p.instance), k: key(p.key) }); return null; },
       'state.keys': p => ({ keys: trial(p.instance)?.keys().toArray() ?? this.#db.all<{ key: string }>('SELECT key FROM extension_state WHERE instance_id=:i ORDER BY key', { i: own(p.instance) }).map(r => r.key) }),
       log: p => this.#log(id, p.level === 'warn' || p.level === 'error' ? p.level : 'info', String(p.message)),
-      'instance.busy': p => { if (Number.isFinite(p.until)) this.#busy.set(own(p.instance), Math.min(Number(p.until), this.#now() + 3_600_000)); },
+      'instance.busy': p => { if (Number.isFinite(p.until)) this.#busy.set(own(p.instance), {
+        until: Math.min(Number(p.until), this.#now() + 3_600_000), slots: Number.isSafeInteger(p.slots) ? Number(p.slots) : Infinity }); },
       'instance.changed': p => this.#notifyChange(own(p.instance)),
       'instance.progress': p => { if (Number.isSafeInteger(p.count)) this.#progress.set(own(p.instance), Number(p.count)); },
     };

@@ -1,7 +1,5 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { schedule, type Schedule } from '../config/schedule.ts';
 import { activity } from '../admin/events.ts';
-import { libraryLookupsPerMinute } from '../management.ts';
 import { StorageError } from '../providers/errors.ts';
 import { createHash } from 'node:crypto';
 import type {
@@ -15,7 +13,7 @@ import type {
 } from '../contracts.ts';
 import { alternateSearch, canonicalTitle, datedLabel, endsInYear, specialSearch } from './identity.ts';
 import { Coalescer, TtlCache } from '../utils/coalesce.ts';
-import { PriorityRateLimiter } from '../utils/rateLimiter.ts';
+import { SEARCH_WAIT_MS } from '../../sdk/src/limiter.ts';
 import { libraryProvider } from './providers.ts';
 import { coordinates, fileNumber } from '../catalog/episodeOrder.ts';
 import { packFiles } from './packFiles.ts';
@@ -23,8 +21,8 @@ import { match, merge, numberedReleases, packReleaseId, seriesNames, withoutPref
 
 interface Entry {
   provider: ContentSourceProvider;
-  perMinute: number;
-  limiter: PriorityRateLimiter;
+  /** How many background requests fit now. The extension keeps the limit itself. */
+  slots: () => number;
   ttlMs: number;
   revision: string | (() => Promise<string>);
   backup: boolean;
@@ -32,15 +30,18 @@ interface Entry {
   failures: number;
   retryAt: number;
   backgroundRetryAt: number;
-  nextBackground: number;
-  spacing: number;
+  /** Background searches in progress. */
+  scanning: number;
   lastSuccess: number | null;
 }
 
 type RegistryOptions = DiscoveryOptions & { timing?: Schedule };
 
-// A local slot that never came says nothing about the provider.
-class Queued extends Error {}
+/** How long a source may take to answer. */
+const RESPONSE_MS = 6500;
+
+/** Our own limit held the request back, which says nothing about the provider. */
+const unsent = (error: unknown) => (error as { reason?: unknown } | undefined)?.reason === 'busy';
 
 /** A backup's answer this recent still counts as fresh for an alert, so it isn't asked twice in a row. */
 const recentAnswerMs = 10 * 60_000;
@@ -62,20 +63,18 @@ export class Registry implements DiscoveryEngine {
     this.dated = new TtlCache(16, this.now);
   }
 
-  register(provider: ContentSourceProvider, perMinute: number, ttlMs: number, revision: Entry['revision'] = '1', remote = false, backup = false, watchlist = false) {
+  register(provider: ContentSourceProvider, ttlMs: number, { revision = '1', slots = () => Infinity, backup = false, watchlist = false }:
+    Partial<Pick<Entry, 'revision' | 'slots' | 'backup' | 'watchlist'>> = {}) {
     if (
       !/^[a-z0-9_-]{1,50}$/.test(provider.id) ||
       this.entries.has(provider.id) ||
-      !Number.isSafeInteger(perMinute) ||
-      perMinute < 1 ||
       !Number.isSafeInteger(ttlMs) ||
       ttlMs < 0
     )
       throw Error('Invalid or duplicate discovery provider');
     this.entries.set(provider.id, {
       provider,
-      perMinute,
-      limiter: new PriorityRateLimiter(perMinute, Math.floor(perMinute / 4), this.now),
+      slots,
       ttlMs,
       revision,
       backup,
@@ -83,8 +82,7 @@ export class Registry implements DiscoveryEngine {
       failures: 0,
       retryAt: 0,
       backgroundRetryAt: 0,
-      nextBackground: 0,
-      spacing: remote ? Math.min(5000, Math.ceil(60000 / (perMinute - Math.floor(perMinute / 4)))) : 0,
+      scanning: 0,
       lastSuccess: null,
     });
     return this;
@@ -93,19 +91,19 @@ export class Registry implements DiscoveryEngine {
   backgroundSlots(): number {
     const active = [...this.entries.values()].filter(e => e.provider.id !== 'library' && !e.backup);
     if (!active.length) return Infinity;
-    return Math.max(0, ...active.map(e => Math.max(e.retryAt, e.backgroundRetryAt) > this.now() ? 0 : e.limiter.backgroundSlots()));
+    return Math.max(0, ...active.map(e => Math.max(e.retryAt, e.backgroundRetryAt) > this.now() ? 0 : e.slots()));
   }
 
   /** Every source used in the background asked for a pause, which is not the same as our own pacing. */
   backgroundPaused(): boolean {
     const active = [...this.entries.values()].filter(e => e.provider.id !== 'library' && !e.backup);
-    return !!active.length && active.every(e => Math.max(e.retryAt, e.backgroundRetryAt, e.limiter.snapshot().pausedUntil) > this.now());
+    return !!active.length && active.every(e => Math.max(e.retryAt, e.backgroundRetryAt) > this.now());
   }
 
   /** Every source used in the background has answered since then and isn't pausing or out of requests. */
   answeredSince(at: number): boolean {
     return [...this.entries.values()].filter(e => e.provider.id !== 'library' && !e.backup).every(e =>
-      (e.lastSuccess ?? 0) > at && e.backgroundRetryAt <= this.now() && e.limiter.snapshot().pausedUntil <= this.now() && e.limiter.backgroundSlots() > 0);
+      (e.lastSuccess ?? 0) > at && e.backgroundRetryAt <= this.now() && e.slots() > 0);
   }
 
   backups() { return [...this.entries.values()].filter(e => e.backup).length; }
@@ -121,7 +119,7 @@ export class Registry implements DiscoveryEngine {
 
   watchlistBackupReady(turn: number) {
     const e = [...this.entries.values()].filter(e => e.watchlist)[turn - 1];
-    return !!e && Math.max(e.retryAt, e.backgroundRetryAt) <= this.now() && e.limiter.backgroundSlots() > 0;
+    return !!e && Math.max(e.retryAt, e.backgroundRetryAt) <= this.now() && e.slots() > 0;
   }
 
   retryAfterSeconds() {
@@ -135,15 +133,13 @@ export class Registry implements DiscoveryEngine {
     return [...this.entries.values()].map((e) => ({
       id: e.provider.id,
       capabilities: e.provider.capabilities,
-      perMinute: e.perMinute,
       failures: e.failures,
       retryAt: e.retryAt,
       lastSuccess: e.lastSuccess,
       // The service asked for a pause. Reaching the administrator's own limit is only pacing.
-      paused: Math.max(e.backgroundRetryAt, e.limiter.snapshot().pausedUntil) > this.now(),
+      paused: e.backgroundRetryAt > this.now(),
       // A backup that never searches in the background has nothing to pace.
-      pacing: (!e.backup || e.watchlist) && e.limiter.backgroundSlots() === 0,
-      budget: e.limiter.snapshot(),
+      pacing: (!e.backup || e.watchlist) && e.slots() === 0,
     }));
   }
 
@@ -178,8 +174,7 @@ export class Registry implements DiscoveryEngine {
   async test(id: string) {
     const e = this.entries.get(id);
     if (!e) throw Error('Disabled');
-    const signal = AbortSignal.timeout(6500);
-    await this.slot(e, 'interactive', signal);
+    const signal = AbortSignal.timeout(RESPONSE_MS);
     const start = this.now();
     try {
       if (e.provider.test) await e.provider.test(signal);
@@ -198,13 +193,6 @@ export class Registry implements DiscoveryEngine {
       this.record(e, start, true, 0, 0, true);
       throw Error('Provider unavailable');
     }
-  }
-
-  /** The limit paces background work. A person waiting is only held back when the service itself asks. */
-  private async slot(e: Entry, priority: DiscoveryQuery['priority'], signal: AbortSignal) {
-    signal.throwIfAborted();
-    if (priority === 'background') await e.limiter.acquire(priority, signal).catch(() => { throw new Queued(); });
-    else if (!e.limiter.overdraw()) throw new Queued();
   }
 
   // Date-named releases are found by title. Share one bounded listing
@@ -238,10 +226,9 @@ export class Registry implements DiscoveryEngine {
     const saved = this.dated.get(key);
     if (saved && !refresh) return saved;
     if (!e.provider.titleSearch || e.retryAt > this.now() ||
-        (priority === 'background' && (e.backgroundRetryAt > this.now() || !e.limiter.backgroundSlots()))) return;
+        (priority === 'background' && (e.backgroundRetryAt > this.now() || !e.slots()))) return;
     return this.listings.run(key, async () => {
-      await this.slot(e, priority, signal);
-      const groups = group(await e.provider.titleSearch!(title,1000,signal));
+      const groups = group(await e.provider.titleSearch!(title,1000,priority,signal));
       this.dated.set(key,groups,Math.min(15*60000,e.ttlMs));
       return groups;
     });
@@ -365,39 +352,30 @@ export class Registry implements DiscoveryEngine {
       if (allowPacks && (negative || results.every(m => m.packFile)) &&
           packFiles(this.db, q, id, revision, this.now(), regular).length) return withPack(results);
     }
-    if (q.priority === 'background' && (e.backgroundRetryAt > this.now() || !e.limiter.backgroundSlots())) return fallback();
-    if (e.retryAt > this.now() || this.inflight.size >= 64 || (q.priority === 'background' && e.limiter.snapshot().queued >= 8)) return fallback();
+    const background = q.priority === 'background';
+    if (background && (e.backgroundRetryAt > this.now() || !e.slots() || e.scanning >= 8)) return fallback();
+    if (e.retryAt > this.now() || this.inflight.size >= 64) return fallback();
     try {
       const direct = await this.inflight.run(JSON.stringify(params), async () => {
-        // Only space external scans without a saved answer. Don't hold up an interactive lookup,
-        // or count this wait against the provider's response timeout.
-        if (q.priority === 'background' && e.spacing) {
-          const wait = Math.max(0, e.nextBackground - this.now());
-          e.nextBackground = this.now() + wait + e.spacing;
-          if (wait) await delay(wait, undefined, { signal: q.signal });
-          if (e.backgroundRetryAt > this.now() || e.retryAt > this.now() || !e.limiter.backgroundSlots())
-            throw Error('Background scan deferred');
-        }
-        // The response timeout starts once the request can be sent. Until then
-        // the provider has not been asked, so a full queue is not its failure.
-        const queued = AbortSignal.timeout(5000);
-        await this.slot(e, q.priority, q.signal ? AbortSignal.any([q.signal, queued]) : queued);
         // Optional second searches never take background work past the limit.
-        const room = () => q.priority !== 'background' || e.limiter.backgroundSlots() > 0;
-        const timeout = AbortSignal.timeout(6500);
+        const room = () => !background || e.slots() > 0;
+        // A background search first waits for its turn. The extension gives up on that by itself
+        // and says so, because until then the provider has not been asked.
+        const timeout = AbortSignal.timeout(background ? SEARCH_WAIT_MS + RESPONSE_MS : RESPONSE_MS);
         const signal = q.signal ? AbortSignal.any([q.signal, timeout]) : timeout;
-        const started = this.now();
+        let started = this.now();
+        const onWaited = (ms: number) => { started += ms; };
+        if (background) e.scanning++;
         try {
           const lookup = allowPacks && q.seasonLengths
             ? coordinates(q).find(([s]) => s > 1) : undefined;
           // Files count broadcasts where TMDB lists placeholders, so ask for the number they carry.
           const numbered = allowPacks && q.placeholders?.length ? { ...q, lookup: [Number(q.key.split(':')[2]), fileNumber(q)] as [number,number] } : q;
-          const rows = await e.provider.search({ ...numbered, signal, ...(lookup && { lookup }) });
-          // One bounded fallback, charged to the same rate limiter. Keep both
+          const rows = await e.provider.search({ ...numbered, signal, onWaited, ...(lookup && { lookup }) });
+          // One bounded fallback, counted against the same limit. Keep both
           // sets under the canonical key and never transfer the provider key.
           if (lookup && !rows.some(r => match(q,r,id)) && room()) {
-            await this.slot(e, q.priority, signal);
-            const canonical = await e.provider.search({...numbered,signal});
+            const canonical = await e.provider.search({...numbered,signal,followUp:true});
             rows.push(...canonical);
           }
           // Fallbacks are optional and charged to the same budget.
@@ -426,8 +404,7 @@ export class Registry implements DiscoveryEngine {
                 // Many specials are released under their name alone, as if they were films.
                 const text = specialSearch(q);
                 if (text && (!hits || q.priority === 'interactive') && room()) {
-                  await this.slot(e, q.priority, signal);
-                  extra = await e.provider.search({...q,text,signal});
+                  extra = await e.provider.search({...q,text,signal,followUp:true});
                 }
               } else if (!hits && q.dated) {
                 const listing = await this.byDate(e,q.connectionId,q.dated.title,q.priority,signal,q.refresh || q.notification);
@@ -435,8 +412,7 @@ export class Registry implements DiscoveryEngine {
               } else if ((!hits || crowded || movie && endsInYear(q.title,q.year)) && room()) {
                 const term = alternateSearch(q.title,q.year,movie,crowded);
                 if (term) {
-                  await this.slot(e, q.priority, signal);
-                  extra = await e.provider.search({...numbered,title:term,signal});
+                  extra = await e.provider.search({...numbered,title:term,signal,followUp:true});
                 }
               }
             } catch (error) {
@@ -494,7 +470,7 @@ export class Registry implements DiscoveryEngine {
           );
           return candidates;
         } catch (err) {
-          if (!q.signal?.aborted && !(err instanceof Queued)) {
+          if (!q.signal?.aborted && !unsent(err)) {
             this.record(
               e,
               started,
@@ -511,13 +487,14 @@ export class Registry implements DiscoveryEngine {
             const backoff = Math.min(60000, 1000 * 2 ** Math.min(6, e.failures++));
             const penalty = err instanceof StorageError && err.reason === 'rate_limit' ? Math.max(1000, err.retryAfterMs ?? 60000) : 0;
             if (penalty) {
-              e.limiter.penalize(penalty);
               // Give manual browsing the first chance after the upstream pause.
               e.backgroundRetryAt = Math.max(e.backgroundRetryAt, this.now() + Math.max(penalty, 5 * 60_000));
             }
             e.retryAt = Math.max(e.retryAt, this.now() + Math.max(backoff, penalty));
           }
           throw Error('Discovery provider unavailable');
+        } finally {
+          if (background) e.scanning--;
         }
       });
       return withPack(direct);
@@ -531,8 +508,7 @@ export class Registry implements DiscoveryEngine {
 export function createDiscovery(options: RegistryOptions): Registry {
   const timing = schedule(options.timing);
   const ttlMs = Math.min(timing.providerCacheMinutes, timing.recheckMinutes) * 60_000;
-  const registry = new Registry(options).register(libraryProvider(options.db), libraryLookupsPerMinute, ttlMs);
-  for (const { provider, perMinute, revision, remote, backup, watchlist } of options.sources ?? [])
-    registry.register(provider, perMinute, ttlMs, revision, remote, backup, watchlist);
+  const registry = new Registry(options).register(libraryProvider(options.db), ttlMs);
+  for (const { provider, ...source } of options.sources ?? []) registry.register(provider, ttlMs, source);
   return registry;
 }

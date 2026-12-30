@@ -16,6 +16,8 @@ export type Priority = 'interactive' | 'background';
 export const reasons = [
   'auth', 'plan', 'bandwidth', 'rate_limit', 'not_found', 'unavailable',
   'invalid_response', 'configuration', 'link', 'request', 'cancelled',
+  // Our own limit is used up, so nothing was sent. Says nothing about the service.
+  'busy',
 ] as const;
 export type Reason = typeof reasons[number];
 
@@ -202,7 +204,9 @@ export type EventName = keyof EventPayloads;
 
 /** Requests Sphynx sends. */
 export interface HostRequests {
-  initialize: { in: { protocol: number; server: string; extension: { id: string; version: string } }; out: { protocol: number } };
+  initialize: { in: { protocol: number; server: string; extension: { id: string; version: string } }; out: { protocol: number;
+    /** Built with an SDK that keeps the request limits. Sphynx keeps them for older packages. */
+    limits?: boolean } };
   'instance.configure': { in: { instance: string; integration: string; settings: Settings }; out: null };
   'instance.remove': { in: { instance: string }; out: null };
   'instance.test': { in: { instance: string }; out: null };
@@ -214,7 +218,16 @@ export interface HostRequests {
   'storage.close': { in: { instance: string; cursor: string }; out: null };
   'storage.get': { in: StorageGetParams; out: StorageItem | null };
   'storage.link': { in: StorageLinkParams; out: StorageLink };
-  'discovery.search': { in: { instance: string; query: DiscoveryQuery }; out: { releases: DiscoveredRelease[] } };
+  'discovery.search': {
+    in: { instance: string; query: DiscoveryQuery;
+      /** Missing from older servers, which hold background searches back themselves. */
+      priority?: Priority;
+      /** Another try for a search that was just let through. It counts, but it doesn't wait for a turn. */
+      followUp?: boolean };
+    out: { releases: DiscoveredRelease[];
+      /** Time spent waiting for room, which isn't the service being slow. */
+      waitedMs?: number };
+  };
   'discovery.revision': { in: { instance: string }; out: { revision: string } };
   'acquisition.check': { in: { instance: string; releaseIds: string[]; priority: Priority }; out: { available: AvailableRelease[] } };
   'acquisition.add': { in: { instance: string; releaseId: string; name?: string; mode: 'playback' | 'import' }; out: Receipt };
@@ -235,8 +248,8 @@ export interface ExtensionRequests {
 /** Notifications: `$/cancel` {id} either way. The rest come from the extension. */
 export interface ExtensionNotifications {
   log: { level: 'info' | 'warn' | 'error'; message: string };
-  /** Background work should wait until this time (Unix ms). Viewer requests are still sent. */
-  'instance.busy': { instance: string; until: number };
+  /** Background work should wait until this time (Unix ms). Viewer requests are still sent. `slots` is 1 if only one request fits after that. */
+  'instance.busy': { instance: string; until: number; slots?: number };
   /** Folders or pages visited during a listing. */
   'instance.progress': { instance: string; count: number };
   /** Something changed in this library. Sphynx checks it within seconds. */

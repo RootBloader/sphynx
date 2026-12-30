@@ -17,7 +17,33 @@ Sphynx starts each extension as its own Node process with 256 MB of heap & none 
 
 Log lines & `ExtensionError` messages go to the server log, so keep credentials, private addresses & raw service responses out of them.
 
-A discovery source gets up to 60 searches a minute. `requestsPerMinute` in the `discovery` part of the manifest sets another `default` & `max`, up to 3,000. To let the administrator choose, also add a number setting with the key `requestsPerMinute`.
+## Limit requests
+
+A discovery source gets 60 requests a minute, & each search counts as one. To let the administrator choose another number, add `requestsPerMinute` to the `discovery` part of the manifest with a `default` & a `max` of up to 3,000. Sphynx adds the form field & passes the choice in `ctx.settings.requestsPerMinute`. Advice for choosing goes in `tips`.
+
+```json
+"discovery": { "requestsPerMinute": { "default": 30, "max": 300, "tips": ["Your own server: try 300."] } }
+```
+
+Some searches send three requests & others send none. Define `limit` & call `ctx.slot()` before each request to count what you really send:
+
+```ts
+const source: Integration = {
+  limit: ({ settings }) => ({ perMinute: settings.requestsPerMinute as number }),
+  discovery: {
+    async search(ctx, query) {
+      await ctx.slot();
+      return read(await fetch(searchUrl(query), { signal: ctx.signal }));
+    },
+  },
+};
+```
+
+Background work waits in `slot()`, up to 15 seconds for a search. A viewer's request goes out right away, even past the limit, & background work makes up for it afterwards. If nothing may be sent, `slot()` throws an `ExtensionError` with the reason `busy`. Let it through, so Sphynx doesn't mistake your own limit for a broken service.
+
+A quarter of the limit is kept for viewers. Return `reserve` to change that, & `key` when the service counts by account: instances with the same key share one budget, with the lowest limit any of them set. When a search throws `rate_limit`, the SDK stops sending for `retryAfterMs`, or 60 seconds without one. Set `limit: false` for a source that only reads local files.
+
+Storage & acquisition integrations have no limit until they define one. Code that must queue or pause in its own way can use `ctx.budget`.
 
 ## Discovery and acquisition
 

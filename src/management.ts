@@ -2,8 +2,6 @@ import type { Settings } from '../sdk/src/protocol.ts';
 import type { ReleaseSettings } from './catalog/homeRelease.ts';
 import type { Schedule } from './config/schedule.ts';
 
-// Local SQLite searches only. External services have independent budgets.
-export const libraryLookupsPerMinute = 3000;
 export const adminPasswordMinimum = 8;
 
 /** One configured integration. Its ID is stable and namespaces everything stored for it. */

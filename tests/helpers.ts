@@ -84,13 +84,15 @@ export const cloud = (apiKey: string) => [
 ];
 
 /** Runs extensions in this process, through the same protocol. */
-export function memoryLaunch(definitions: Record<string, () => ExtensionDefinition>): Launch {
+export function memoryLaunch(definitions: Record<string, () => ExtensionDefinition>, now: () => number = Date.now): Launch {
+  // A test's clock may stand still, but a request that waits for its turn needs time to pass.
+  const began = performance.now();
   return ({ manifest }) => {
     const [transport, extension] = memoryTransports();
     const { promise: exited, resolve } = Promise.withResolvers<string>();
     const define = definitions[manifest.id];
     if (!define) throw new Error(`No test definition for ${manifest.id}`);
-    serveExtension(define(), extension, () => resolve('stopped'));
+    serveExtension(define(), extension, () => resolve('stopped'), () => now() + performance.now() - began);
     return { transport, kill: () => resolve('stopped'), exited };
   };
 }
@@ -131,7 +133,7 @@ export async function testApp(t: TestContext, opts: TestOptions = {}) {
     webdav: () => createWebDAV({ fetch: fetches?.webdav }),
     finder: () => createFinder(opts.search),
     ...definitions,
-  });
+  }, opts.now);
   const launch: Launch = (installed, onOutput) => {
     const launched = memory(installed, onOutput);
     running.set(installed.manifest.id, launched);

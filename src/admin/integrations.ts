@@ -1,6 +1,6 @@
 import { dashboardText } from './alerts.ts';
 import { randomBytes } from 'node:crypto';
-import type { IntegrationManifest, SettingField } from '../../sdk/src/manifest.ts';
+import { isShown, type IntegrationManifest, type SettingField } from '../../sdk/src/manifest.ts';
 import type { Settings, SettingValue } from '../../sdk/src/protocol.ts';
 import { ApiError } from '../api/errors.ts';
 import type { ExtensionHost } from '../extensions/host.ts';
@@ -77,8 +77,7 @@ function merge(manifest: IntegrationManifest, old: Settings, values: Record<stri
   for (const field of fields) {
     if (moved && field.type === 'secret' && isSet(old[field.key]) && values[field.key] === undefined)
       invalid('Enter this again, because the address changed.', field.key);
-    const shown = !field.when || (result[field.when.key] ?? fields.find(f => f.key === field.when!.key)?.default) === field.when.value;
-    if (field.required && shown && !field.inherit && (field.type === 'toggle' ? result[field.key] !== true && field.default === undefined : !isSet(result[field.key]) && field.default === undefined))
+    if (field.required && isShown(field, result, fields) && !field.inherit && (field.type === 'toggle' ? result[field.key] !== true && field.default === undefined : !isSet(result[field.key]) && field.default === undefined))
       invalid(field.type === 'toggle' ? 'Confirm this to continue.' : 'Fill this in to continue.', field.key);
   }
   return result;
@@ -177,7 +176,7 @@ export function removeIntegration(s: StoredSettings, host: ExtensionHost, id: un
 }
 
 const steps: Partial<Record<StorageReason, FieldError['step']>> = {
-  unavailable: 'reach', configuration: 'reach', rate_limit: 'reach', auth: 'sign-in', plan: 'sign-in', bandwidth: 'sign-in',
+  unavailable: 'reach', configuration: 'reach', rate_limit: 'reach', busy: 'reach', auth: 'sign-in', plan: 'sign-in', bandwidth: 'sign-in',
 };
 
 /** Check new settings in a throwaway instance. Nothing is saved on failure. */

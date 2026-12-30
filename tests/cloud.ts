@@ -31,18 +31,17 @@ const address: NonNullable<Manifest['integrations'][number]['settings']> = [
   { key: 'endpoint', type: 'url', label: 'Address', required: true },
   { key: 'apiKey', type: 'secret', label: 'API key' },
 ];
-const pace = (value: number) => ({ key: 'requestsPerMinute', type: 'number', label: 'Searches per minute', default: value, min: 1, max: 300 }) as const;
 
 /** Sources that find releases by IMDb ID, by name or in an exact local list. */
 export const finderManifest: Manifest = {
   ...base, id: 'finder', name: 'Finder',
   integrations: [
-    { id: 'ids', name: 'By ID', description: 'Fixture', settings: [...address, pace(1)],
+    { id: 'ids', name: 'By ID', description: 'Fixture', settings: address,
       discovery: { ids: ['imdb'], remote: true, requestsPerMinute: { default: 1, max: 300 } } },
-    { id: 'names', name: 'By name', description: 'Fixture', settings: [...address, pace(30)],
+    { id: 'names', name: 'By name', description: 'Fixture', settings: address,
       discovery: { titleSearch: true, remote: true, requestsPerMinute: { default: 30, max: 300 } } },
     { id: 'list', name: 'List', description: 'Fixture',
-      discovery: { exact: true, revision: true, requestsPerMinute: { default: 3000, max: 3000 } } },
+      discovery: { exact: true, revision: true } },
   ],
 };
 
@@ -56,7 +55,7 @@ export const createFinder = (search: Search = () => []): ExtensionDefinition => 
     },
     discovery,
   };
-  return { integrations: { ids: remote, names: remote, list: { discovery: { ...discovery, revision: () => '1' } } } };
+  return { integrations: { ids: remote, names: remote, list: { limit: false, discovery: { ...discovery, revision: () => '1' } } } };
 };
 
 export interface CloudAccount { id: number; items: StorageItem[] }

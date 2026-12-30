@@ -323,7 +323,7 @@ function describeIntegrations(ctx: AppContext, s: StoredSettings, now: number, p
       library: items && { ...items, ...(parsed[config.id] ?? { reviewed: 0, matched: 0 }), listedAt: stored?.listed_at ?? null, checkedAt: stored?.checked_at ?? null, nextAt: config.indexed && config.enabled ? stored?.next ?? now : null,
         scanning: listing.scanning, folders: listing.folders ?? null, relist: !!stored?.relist, reportsChanges: !!stored?.revision },
       // Who is asked first. A source that is off has no turn.
-      search: roles.get(config.id) ?? null, watchlist: config.watchlist !== false, pacing: !!source?.pacing, pausedByService: !!source?.paused, perMinute: source?.perMinute ?? null,
+      search: roles.get(config.id) ?? null, watchlist: config.watchlist !== false, pacing: !!source?.pacing, pausedByService: !!source?.paused, perMinute: manifest?.discovery ? config.settings.requestsPerMinute ?? manifest.settings?.find(f => f.key === 'requestsPerMinute')?.default ?? 60 : null,
       metrics: metrics ? { ...metrics, retrying: !!source && source.retryAt > now } : null,
       pending: manifest?.acquisition ? db.get<{ n: number }>("SELECT count(*) n FROM acquisitions WHERE instance_id=:id AND state='pending'", { id: config.id })!.n : 0,
     };

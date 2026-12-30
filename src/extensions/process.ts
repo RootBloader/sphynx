@@ -84,6 +84,7 @@ export class ExtensionProcess {
   restarts = 0;
   lastError: string | null = null;
   retryAt: number | null = null;
+  limitsItself = false;
 
   constructor(options: Options) {
     this.#options = options;
@@ -116,10 +117,11 @@ export class ExtensionProcess {
     });
     const ready = (async () => {
       const { manifest } = this.installed;
-      const answer = await peer.call<{ protocol: number }>('initialize', {
+      const answer = await peer.call<{ protocol: number; limits?: boolean }>('initialize', {
         protocol: manifest.protocol, server: this.#options.server, extension: { id: manifest.id, version: manifest.version },
       }, { timeoutMs: START_TIMEOUT_MS });
       if (answer?.protocol !== manifest.protocol) throw new ExtensionError('configuration', 'Extension protocol does not match its manifest');
+      this.limitsItself = answer.limits === true;
       for (const config of [...this.#instances.values()]) await this.#configure(peer, config);
       // It may have crashed while reading its settings.
       if (this.#running !== current) throw new ExtensionError('unavailable', 'Extension stopped while starting');

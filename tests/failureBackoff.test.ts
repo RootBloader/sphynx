@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FailureBackoff } from '../src/catalog/failureBackoff.ts';
 import { Registry } from '../src/discovery/index.ts';
-import { PriorityRateLimiter } from '../src/utils/rateLimiter.ts';
 
 const MINUTE = 60_000;
 
@@ -28,13 +27,14 @@ test('a title that keeps failing waits longer, but an outage never lengthens the
 test('a finder counts as working only once it has answered and has room', () => {
   const registry = new Registry({ db: {} as never, now: () => 100 });
   const provider = (id: string) => ({ id, capabilities: [], search: async () => [] });
-  registry.register(provider('library'), 60, 0);
-  registry.register(provider('one'), 60, 0).register(provider('spare'), 60, 0, '1', false, true);
+  let room = 1;
+  registry.register(provider('library'), 0);
+  registry.register(provider('one'), 0, { slots: () => room }).register(provider('spare'), 0, { backup: true });
   assert.equal(registry.answeredSince(50), false);
-  const entries = (registry as unknown as { entries: Map<string, { lastSuccess: number; limiter: PriorityRateLimiter }> }).entries;
+  const entries = (registry as unknown as { entries: Map<string, { lastSuccess: number }> }).entries;
   entries.get('one')!.lastSuccess = 60;
   assert.equal(registry.answeredSince(50), true, 'a silent backup says nothing');
   assert.equal(registry.answeredSince(60), false);
-  entries.get('one')!.limiter.penalize(1000);
+  room = 0;
   assert.equal(registry.answeredSince(50), false, 'a pause is not the title’s fault');
 });

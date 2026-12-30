@@ -120,7 +120,7 @@ export async function buildApp(options: BuildOptions): Promise<{ app: FastifyIns
   const discovery = createDiscovery({
     timing,
     sources: finders(storage.integrations)
-      .map(({ finder, backup, watchlist }) => ({ ...discoverySource(finder, host, (key, signal) => metadata.imdb(key, signal)), backup, watchlist })),
+      .map(({ finder, backup, watchlist }) => ({ ...discoverySource(finder, host, (key, signal) => metadata.imdb(key, signal), now), backup, watchlist })),
     db, now,
   });
   const ctx: AppContext = {

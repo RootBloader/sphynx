@@ -3,7 +3,7 @@ import type { Database } from '../../database/db.ts';
 import { StorageError } from '../../providers/errors.ts';
 import type { StorageItem, StorageProvider, StorageRegistry } from './storage.ts';
 import { playableVideo } from '../../media/fileInfo.ts';
-import type { Priority } from '../../utils/rateLimiter.ts';
+import type { Priority } from '../../../sdk/src/protocol.ts';
 import { Coalescer } from '../../utils/coalesce.ts';
 
 export interface SyncResult {

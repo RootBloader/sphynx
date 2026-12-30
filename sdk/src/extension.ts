@@ -1,5 +1,6 @@
 import { format } from 'node:util';
 import { ExtensionError } from './errors.ts';
+import { Budgets, type Budget, type Limit } from './limiter.ts';
 import {
   PAGE_BYTES, PAGE_ITEMS, PROTOCOL,
   type AccountInfo, type AcquisitionStatus, type ActionResult, type AvailableRelease, type DiscoveredRelease,
@@ -27,7 +28,15 @@ export interface Context {
   readonly state: InstanceState;
   /** Goes to the server log. Never include a credential or a private address. */
   log(level: 'info' | 'warn' | 'error', message: string): void;
-  /** Ask Sphynx to hold background work until this time (Unix ms). */
+  /**
+   * Call this before each request to the service. Background work waits here for room. A
+   * viewer's request goes out at once, even past the limit, but still counts. Throws `busy`
+   * if nothing may be sent now, so let that error through. Does nothing without a `limit`.
+   */
+  slot(): Promise<void>;
+  /** The requests this service allows, for code that has to wait or pause in its own way. */
+  readonly budget: Budget | undefined;
+  /** Ask Sphynx to hold background work until this time (Unix ms). A `limit` does this by itself. */
   busy(until: number): void;
   /** Report how many folders or pages a listing has visited. */
   progress(count: number): void;
@@ -43,6 +52,12 @@ export interface Context {
 type Maybe<T> = T | Promise<T>;
 
 export interface Integration {
+  /**
+   * What the service allows. With this, call `ctx.slot()` before each request. Without it, every
+   * discovery search counts as one request and other integrations have no limit. Set it to
+   * false for a source that reaches no service, such as a local file.
+   */
+  limit?: false | ((ctx: Pick<Context, 'instance' | 'settings'>) => Limit);
   /** Check settings before they are saved. Throw `configuration` or `auth` to reject them. */
   configure?(ctx: Context): Maybe<void>;
   /** Drop anything held in memory for an instance that was changed, disabled or removed. */
@@ -95,13 +110,14 @@ export interface ExtensionDefinition {
   stop?(): Maybe<void>;
 }
 
-interface Instance { id: string; integration: Integration; settings: Settings }
+interface Instance { id: string; integration: Integration; settings: Settings; budget?: Budget; leave?: () => void }
 interface Listing { iterator: AsyncIterator<StorageItem | StorageItem[] | { skipped: string }>; abort: AbortController; rest: StorageItem[]; timer?: NodeJS.Timeout; instance: string }
 
 /** Serve a definition over any transport. Most extensions call `defineExtension` instead. */
-export function serveExtension(definition: ExtensionDefinition, transport: Transport, onShutdown: () => void = () => {}): RpcPeer {
+export function serveExtension(definition: ExtensionDefinition, transport: Transport, onShutdown: () => void = () => {}, now: () => number = Date.now): RpcPeer {
   const instances = new Map<string, Instance>();
   const listings = new Map<string, Listing>();
+  const budgets = new Budgets(now);
   let cursors = 0;
 
   const find = (id: string) => {
@@ -109,10 +125,11 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
     if (!found) throw new ExtensionError('configuration', 'Unknown instance');
     return found;
   };
-  const context = (entry: Instance, signal: AbortSignal, priority: Priority = 'interactive', full = false): Context => {
+  const context = (entry: Instance, signal: AbortSignal, priority: Priority = 'interactive', full = false, slot?: () => Promise<void>): Context => {
     const instance = entry.id;
     return {
-      instance, settings: entry.settings, signal, priority, full,
+      instance, settings: entry.settings, signal, priority, full, budget: entry.budget,
+      slot: slot ?? (async () => { await entry.budget?.take(priority, { signal }); }),
       state: {
         async get<T>(key: string) { return (await peer.call<{ value: T | null }>('state.get', { instance, key }, { signal })).value ?? undefined; },
         async set(key, value) { await peer.call('state.set', { instance, key, value }, { signal }); },
@@ -130,6 +147,17 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
     return value;
   };
 
+  /** Searches are always limited, so a source that never thought about it can't flood its service. */
+  function join(entry: Instance) {
+    const { limit, discovery } = entry.integration, { id: instance, settings } = entry;
+    if (limit === false || (!limit && !discovery)) return;
+    const { key, perMinute = settings.requestsPerMinute as number | undefined, reserve } = limit?.({ instance, settings }) ?? {};
+    entry.budget = budgets.get(instance, key);
+    entry.leave = entry.budget.join({ perMinute, reserve }, (until, slots) => peer.notify('instance.busy', { instance, until, slots }));
+  }
+  /** Without a `limit` of its own, a source is counted here. */
+  const count = async ({ integration }: Instance, ctx: Context) => { if (!integration.limit && integration.discovery) await ctx.slot(); };
+
   async function closeListing(cursor: string) {
     const listing = listings.get(cursor);
     if (!listing) return;
@@ -142,6 +170,7 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
     for (const [cursor, listing] of [...listings]) if (listing.instance === id) await closeListing(cursor);
     const old = instances.get(id);
     instances.delete(id);
+    old?.leave?.();
     await old?.integration.dispose?.(id);
   }
 
@@ -199,18 +228,24 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
     async initialize({ protocol }) {
       if (protocol !== PROTOCOL) throw new ExtensionError('configuration', 'Unsupported protocol');
       await definition.start?.();
-      return { protocol: PROTOCOL };
+      return { protocol: PROTOCOL, limits: true };
     },
     async 'instance.configure'({ instance, integration, settings }, signal) {
       const implementation = Object.hasOwn(definition.integrations, integration) ? definition.integrations[integration] : undefined;
       const next: Instance = { id: instance, integration: need(implementation, 'Integration'), settings: Object.freeze({ ...settings }) };
       await closeInstance(instance);
-      await next.integration.configure?.(context(next, signal));
+      join(next);
+      try { await next.integration.configure?.(context(next, signal)); } catch (error) { next.leave?.(); throw error; }
       instances.set(instance, next);
       return null;
     },
     async 'instance.remove'({ instance }) { await closeInstance(instance); return null; },
-    async 'instance.test'({ instance }, signal) { const i = find(instance); await i.integration.test?.(context(i, signal)); return null; },
+    async 'instance.test'({ instance }, signal) {
+      const i = find(instance), ctx = context(i, signal);
+      await count(i, ctx);
+      await i.integration.test?.(ctx);
+      return null;
+    },
     async 'instance.describe'({ instance }, signal) { const i = find(instance); return await i.integration.describe?.(context(i, signal)) ?? {}; },
     async 'instance.diagnostics'({ instance }, signal) { const i = find(instance); return await i.integration.diagnostics?.(context(i, signal)) ?? {}; },
     'instance.action'({ instance, action }, signal) {
@@ -226,9 +261,19 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
     async 'storage.close'({ cursor }) { await closeListing(cursor); return null; },
     'storage.get'({ instance, ...item }, signal) { const i = find(instance); return need(i.integration.storage?.get, 'Lookup').call(i.integration.storage, context(i, signal), item); },
     'storage.link'({ instance, ...file }, signal) { const i = find(instance); return need(i.integration.storage, 'Storage').link(context(i, signal), file); },
-    async 'discovery.search'({ instance, query }, signal) {
+    async 'discovery.search'({ instance, query, priority = 'interactive', followUp }, signal) {
       const i = find(instance);
-      return { releases: await need(i.integration.discovery, 'Discovery').search(context(i, signal), query) };
+      let waitedMs = 0;
+      const search = async (slot?: () => Promise<void>) => {
+        const ctx = context(i, signal, priority, false, slot && (async () => {
+          const asked = performance.now();
+          try { await slot(); } finally { waitedMs += performance.now() - asked; }
+        }));
+        await count(i, ctx);
+        return await need(i.integration.discovery, 'Discovery').search(ctx, query);
+      };
+      const releases = await (i.budget ? i.budget.search(priority, { signal, started: followUp }, search) : search());
+      return { releases, waitedMs: Math.round(waitedMs) };
     },
     async 'discovery.revision'({ instance }, signal) {
       const i = find(instance);

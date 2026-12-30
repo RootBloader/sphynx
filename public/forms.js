@@ -23,7 +23,7 @@ export function field(f, value, { errors, reset } = {}) {
   const tips = f.tips?.length ? more('How do I choose?', `<ul class="tips">${f.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`) : '';
   const err = `<p class="error" id="${id}e" role="alert">${esc(error)}</p>`;
   const required = f.required ? 'required' : '';
-  const when = f.when ? `data-when="${esc(f.when.key)}" data-is="${esc(f.when.value)}"` : '';
+  const when = f.when ? `data-when="${esc(f.when.key)}" ${f.when.filled ? 'data-filled' : `data-is="${esc(f.when.value)}"`}` : '';
   const optional = !f.required && !f.inherit && f.default === undefined && ['text', 'url', 'secret'].includes(f.type) ? ' <span class="optional">(optional)</span>' : '';
   // Required or not can depend on another field. `syncWhen` keeps both up to date.
   const needed = f.requiredWhen ? `data-needed="${esc(f.requiredWhen.key)}" data-needed-is="${esc(f.requiredWhen.value)}"` : '';
@@ -36,7 +36,7 @@ export function field(f, value, { errors, reset } = {}) {
       return wrap(`<label class="toggle"><span>${esc(f.label)}</span><input type="checkbox" role="switch" ${f.inverted ? 'data-inverted' : ''} name="${esc(f.key)}" data-type="toggle" ${v ? 'checked' : ''} ${about}></label>${help}${err}`);
     case 'secret': {
       const saved = value === true && !error;
-      return `<div class="field" data-secret="${esc(f.key)}" ${when} ${needed}>${label}
+      return `<div class="field" data-secret="${esc(f.key)}" ${saved ? 'data-saved' : ''} ${when} ${needed}>${label}
         <div class="saved-secret" ${saved ? '' : 'hidden'}><span>Saved and hidden</span>${textBtn('Replace', 'secret-replace', f.key)}${f.required ? '' : textBtn('Remove', 'secret-remove', f.key, 'danger')}</div>
         <div class="with-btn" ${saved ? 'hidden' : ''}><input class="input" id="${id}" type="password" name="${esc(f.key)}" data-type="secret" autocomplete="${f.autocomplete ?? 'off'}" spellcheck="false" ${f.min ? `minlength="${f.min}"` : ''} ${f.max ? `maxlength="${f.max}"` : ''} ${saved ? 'disabled' : ''} ${required} ${about}>${btn('Show', 'reveal', id)}</div>${help}${err}</div>`;
     }
@@ -105,6 +105,9 @@ export function touched(form) {
 }
 export const dirty = () => !!$('form[data-dirty]');
 
+/** A saved secret counts until it's removed, although its input stays empty. */
+const filled = e => valueOf(e) !== '' && valueOf(e) !== null || !!e.closest('[data-saved]:not([data-removed])');
+
 function syncWhen(form) {
   for (const box of $$('[data-needed]', form)) {
     const other = form.elements[box.dataset.needed], needed = !!other && String(valueOf(other)) === box.dataset.neededIs;
@@ -113,7 +116,7 @@ function syncWhen(form) {
   }
   for (const box of $$('[data-when]', form)) {
     const other = form.elements[box.dataset.when];
-    const hide = !other || String(valueOf(other)) !== box.dataset.is;
+    const hide = !other || ('filled' in box.dataset ? !filled(other) : String(valueOf(other)) !== box.dataset.is);
     box.hidden = hide;
     // A hidden required field must not block saving.
     for (const e of $$('[name]', box)) if (!box.matches('[data-secret]')) e.disabled = hide;
@@ -127,7 +130,9 @@ export function replaceSecret(box, { focus, removed } = {}) {
   input.disabled = false;
   box.toggleAttribute('data-removed', !!removed);
   if (focus) input.focus();
-  touched(box.closest('form'));
+  const form = box.closest('form');
+  if (form) syncWhen(form);
+  touched(form);
 }
 
 export function fieldError(input, text) {

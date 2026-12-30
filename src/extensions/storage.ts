@@ -116,7 +116,7 @@ function acquirer(a: ActiveIntegration, destination: StorageProvider, source: Ac
     id, scope: acquirerOf(a), name: config.name, batch, destination, instant: !!check, requests,
     accepts: releaseId => localId(namespace, releaseId) !== undefined,
     native: source.config.package === config.package && destinations.includes(source.config.integration),
-    get busy() { return host.busyUntil(id) > Date.now(); },
+    get busy() { return !host.backgroundSlots(id); },
     check: (ids, background, signal) => tracked(async () => {
       const answer = await host.call('acquisition.check', id, { releaseIds: ids.map(external), priority: background ? 'background' : 'interactive' }, { signal, timeoutMs: 90_000 });
       return read(() => available(answer, ids, namespace));

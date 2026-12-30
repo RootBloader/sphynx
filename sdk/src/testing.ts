@@ -2,13 +2,16 @@ import { serveExtension, type ExtensionDefinition } from './extension.ts';
 import { PROTOCOL, type HostRequests, type Settings } from './protocol.ts';
 import { memoryTransports, RpcPeer, type CallOptions } from './rpc.ts';
 
-/** Drive an extension in memory through the real protocol, without Sphynx or a child process. */
-export async function connectExtension(definition: ExtensionDefinition) {
+/**
+ * Drive an extension in memory through the real protocol, without Sphynx or a child process.
+ * Pass `now` to move the clock its request limits use.
+ */
+export async function connectExtension(definition: ExtensionDefinition, { now }: { now?: () => number } = {}) {
   const [host, extension] = memoryTransports();
   const state = new Map<string, unknown>();
   const notices: { method: string; params: unknown }[] = [];
   const note = (method: string) => (params: never) => { notices.push({ method, params }); };
-  serveExtension(definition, extension);
+  serveExtension(definition, extension, undefined, now);
   const peer = new RpcPeer(host, {
     'state.get': (({ instance, key }: { instance: string; key: string }) => ({ value: state.get(instance + '/' + key) ?? null })) as never,
     'state.set': (({ instance, key, value }: { instance: string; key: string; value: unknown }) => { state.set(instance + '/' + key, value); return null; }) as never,
