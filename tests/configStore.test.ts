@@ -10,6 +10,7 @@ import { exportKey, importKey } from '../src/config/keys.ts';
 import { management } from '../src/admin/server.ts';
 import { buildApp, VERSION } from '../src/app.ts';
 import { ExtensionHost } from '../src/extensions/host.ts';
+import { silentLogger } from '../src/logging.ts';
 import { createFinder } from './cloud.ts';
 import { fileDb, memoryLaunch, pack, testPackages, uploads } from './helpers.ts';
 import { createWebDAV } from '../extensions/webdav/src/index.ts';
@@ -58,7 +59,7 @@ test('management setup, session rotation, local request policy, source isolation
     uploaded: () => ({ integrations: {} }),
   }) });
   await extensions.apply(store.read());
-  const { ctx, app } = await buildApp({ db, store, host: extensions, config: store.config(), logger: false });
+  const { ctx, app } = await buildApp({ db, store, host: extensions, config: store.config(), logger: silentLogger });
   const admin = management(
     8788,
     store,

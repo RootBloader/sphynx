@@ -10,6 +10,7 @@ import { hashPassword, openStore } from '../src/config/store.ts';
 import { Database } from '../src/database/db.ts';
 import { migrate } from '../src/database/migrations.ts';
 import { ExtensionHost } from '../src/extensions/host.ts';
+import { silentLogger } from '../src/logging.ts';
 import { fileDb, testPackages } from './helpers.ts';
 import type { TestContext } from 'node:test';
 
@@ -101,7 +102,7 @@ test('a snapshot restores on its own server, after the current state was saved',
 test('anyone can restore a file before setup, but afterwards only the administrator', async (t) => {
   const { dir, db, store } = server(t);
   const extensions = new ExtensionHost({ db, packages: store.packages, version: VERSION });
-  const { ctx, app } = await buildApp({ db, store, host: extensions, config: store.config(), logger: false });
+  const { ctx, app } = await buildApp({ db, store, host: extensions, config: store.config(), logger: silentLogger });
   const restores: string[] = [];
   const recovery: Recovery = { restored: { id: 'last' }, restore: (_staged, id) => { restores.push(id); store.endChange(); } };
   const admin = management(8788, store, () => ctx, async s => store.write(s), recovery);

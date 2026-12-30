@@ -54,6 +54,8 @@ COPY --from=extensions /app/extensions/dist ./extensions/dist
 # The release workflow supplies the build number shown on the dashboard.
 ARG SPHYNX_BUILD=
 ENV SPHYNX_BUILD=$SPHYNX_BUILD
+# "docker logs" shows colors, but a container's output isn't a terminal, so Sphynx wouldn't use them by itself.
+ENV SPHYNX_DATA_DIR=/data SPHYNX_LOG_FORMAT=color
 # Installed extensions and everything else that changes live in /data.
 RUN mkdir -p /data && chown node:node /data
 USER node

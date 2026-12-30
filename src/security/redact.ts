@@ -24,26 +24,11 @@ export function redactUrl(input: string): string {
 /** Hide query strings, sign-ins and bearer values inside free text, such as an extension's log. */
 export function redactText(text: string): string {
   return text
-    .replace(/[\x00-\x08\x0b-\x1f]/g, ' ')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ')
     .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1')
     .replace(/(https?:\/\/[^\s?#]+)[?#]\S*/gi, '$1?[redacted]')
     .replace(/\b(bearer|basic)\s+\S+/gi, '$1 [redacted]');
 }
 
-/** Paths pino blanks out on every log object. */
-export const LOG_REDACT_PATHS = [
-  'req.headers.authorization',
-  'req.headers.cookie',
-  'headers.authorization',
-  'pin',
-  '*.pin',
-  'currentPin', 'newPin', '*.currentPin', '*.newPin',
-  'apiKey',
-  'token',
-  'sessionToken',
-  'playbackUrl',
-  '*.apiKey',
-  '*.token',
-  '*.sessionToken',
-  '*.playbackUrl',
-];
+/** Names of values that never belong in a log line, such as `pin`, `sessionToken` or `authorization`. */
+export const isSecretName = (name: string) => /^(?:pin|currentPin|newPin|password|currentPassword|authorization|cookie|apiKey|token|sessionToken|playbackUrl)$/i.test(name);

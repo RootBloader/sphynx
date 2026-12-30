@@ -4,6 +4,11 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Logs.** Each event is one line with its time, level & source, in color in a terminal & in `docker compose logs`. `SPHYNX_LOG_LEVEL` & `SPHYNX_LOG_FORMAT` change how much it shows & whether it's color, plain text or JSON.
+- **Quieter logs.** API requests are listed only at the `debug` level, except those answered with 401, 403, 429 or a 5xx error.
+- **Startup problems.** If a port is taken or not allowed, Sphynx names the port & the command that changes it.
+- **One server per folder.** A second server on the same data folder now exits instead of overwriting the first one's settings.
+
 ## [0.5.0] - 2026-12-30
 
 - **Request limits.** Extensions keep their own request limits through the SDK & count each request they send. Until now, Sphynx counted searches, so a search that sent three requests counted as one. Extensions built before this version are still counted by search.

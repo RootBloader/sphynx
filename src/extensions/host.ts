@@ -3,6 +3,7 @@ import { isShown, type IntegrationManifest, type Manifest } from '../../sdk/src/
 import type { EventName, EventPayloads, HookName, HookPayloads, HostRequests, Settings } from '../../sdk/src/protocol.ts';
 import type { CallOptions, Handler } from '../../sdk/src/rpc.ts';
 import type { Database } from '../database/db.ts';
+import { silentLogger, type Logger } from '../logging.ts';
 import type { IntegrationConfig, PackageRecord, StoredSettings } from '../management.ts';
 import { StorageError, type ProviderProfile, type StorageReason } from '../providers/errors.ts';
 import { redactText } from '../security/redact.ts';
@@ -48,6 +49,7 @@ export class ExtensionHost {
   readonly #launch: Launch;
   readonly #version: string;
   readonly #now: () => number;
+  readonly #logger: Logger;
   readonly #processes = new Map<string, ExtensionProcess>();
   readonly #logs = new Map<string, LogLine[]>();
   readonly #busy = new Map<string, { until: number; slots: number }>();
@@ -60,12 +62,13 @@ export class ExtensionHost {
   readonly #secrets = new Map<string, Set<string>>();
   #stopping: Promise<unknown>[] = [];
 
-  constructor(options: { db: Database; packages: PackageStore; version: string; launch?: Launch; now?: () => number }) {
+  constructor(options: { db: Database; packages: PackageStore; version: string; launch?: Launch; now?: () => number; logger?: Logger }) {
     this.#db = options.db;
     this.packages = options.packages;
     this.#version = options.version;
     this.#launch = options.launch ?? launchProcess;
     this.#now = options.now ?? Date.now;
+    this.#logger = options.logger ?? silentLogger;
   }
 
   // ---- What is installed
@@ -337,6 +340,7 @@ export class ExtensionHost {
     for (const value of this.#secrets.get(id) ?? []) clean = clean.replaceAll(value, '[redacted]');
     lines.push({ time: this.#now(), level, message: clean });
     lines.splice(0, lines.length - LOG_LINES);
+    this.#logger[level]({ source: this.manifest(id)?.name ?? id }, clean);
   }
 
   /** Every credential this package was given, including ones only tried or since replaced. */

@@ -12,13 +12,14 @@ import { WatchlistAlerts } from './notifications/watchlist.ts';
 import { catalogRoutes } from './api/routes/catalog.ts';
 import { schedule } from './config/schedule.ts';
 import { createDiscovery } from './discovery/index.ts';
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import swagger from '@fastify/swagger';
 import type { SettingsStore } from './config/store.ts';
 import type { AppConfig } from './config/config.ts';
 import type { Database } from './database/db.ts';
 import { deriveKeys } from './security/crypto.ts';
-import { LOG_REDACT_PATHS, redactUrl } from './security/redact.ts';
+import { createLogger, type Logger } from './logging.ts';
+import { redactUrl } from './security/redact.ts';
 import { ConnectionService } from './services/connections/connectionService.ts';
 import { LibraryService } from './services/library/libraryService.ts';
 import {storagePlayback} from './services/playback/storagePlayback.ts';
@@ -73,18 +74,8 @@ export interface BuildOptions {
   host: ExtensionHost;
   playbackProvider?: PlaybackProvider;
   tls?: { key: Buffer; cert: Buffer; fingerprint: string } | null;
-  logger?: FastifyServerOptions['logger'];
+  logger?: Logger;
   now?: () => number;
-}
-
-export function defaultLogger(level: string): FastifyServerOptions['logger'] {
-  return {
-    level,
-    redact: { paths: LOG_REDACT_PATHS, censor: '[redacted]' },
-    serializers: {
-      req: (req: { method: string; url: string; ip?: string }) => ({ method: req.method, url: redactUrl(req.url), ip: req.ip }),
-    },
-  };
 }
 
 export async function buildApp(options: BuildOptions): Promise<{ app: FastifyInstance; ctx: AppContext }> {
@@ -100,7 +91,9 @@ export async function buildApp(options: BuildOptions): Promise<{ app: FastifyIns
   const progress = new ProgressService(db, now);
 
   const app = Fastify({
-    logger: options.logger ?? defaultLogger(config.logLevel),
+    loggerInstance: (options.logger ?? createLogger({ level: config.logLevel })).child({ source: 'API' }),
+    // One line per finished request below, instead of two for each.
+    logController: new LogController({ disableRequestLogging: true }),
     // A reverse proxy on this computer or private network may pass on the viewer's address, which
     // storage uses to pick a server nearby. Never rely on it for security: Docker can make outside
     // visitors look local, so PIN attempts are counted for the whole server.
@@ -221,6 +214,14 @@ export async function buildApp(options: BuildOptions): Promise<{ app: FastifyIns
 
   app.decorateRequest('auth', null);
 
+  const failures = new WeakMap<object, string>();
+  app.addHook('onResponse', async (req, reply) => {
+    const { statusCode } = reply;
+    // Every device asks for something several times a minute, so what worked is only worth a line while debugging.
+    const level = statusCode >= 500 ? 'error' : [401, 403, 429].includes(statusCode) ? 'warn' : 'debug';
+    req.log[level]({ code: failures.get(req), from: req.ip, ms: Math.round(reply.elapsedTime) }, `${req.method} ${redactUrl(req.url)} ${statusCode}`);
+  });
+
   app.setErrorHandler((error, request, reply) => {
     const validation = (error as { validation?: unknown }).validation;
     if (validation) {
@@ -232,9 +233,9 @@ export async function buildApp(options: BuildOptions): Promise<{ app: FastifyIns
       return reply.code(status).send(errorBody(new ApiError('INVALID_REQUEST', { detail: 'Invalid request body.' })));
     }
     const apiError = toApiError(error);
-    if (apiError.statusCode >= 500) {
-      request.log.error({ code: apiError.code }, 'request failed');
-    }
+    failures.set(request, apiError.code);
+    // An error nobody expected. Its message may hold a request or an address, so it only shows while debugging.
+    if (apiError.code === 'INTERNAL') request.log.debug({ err: error }, 'Unexpected error');
     if (apiError.retryAfterSeconds) reply.header('retry-after', String(apiError.retryAfterSeconds));
     return reply.code(apiError.statusCode).send(errorBody(apiError));
   });

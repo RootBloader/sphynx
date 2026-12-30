@@ -4,7 +4,7 @@ import { releaseParams, releaseRegions, releaseSettings, waitingForHome, type Re
 import { poolSummary } from '../catalog/scanProgress.ts';
 import { household, parserCounts } from './libraryDiagnostics.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
-import { schedule, scheduleBounds, scheduleFields } from '../config/schedule.ts';
+import { preferenceBounds, schedule, scheduleBounds, scheduleFields } from '../config/schedule.ts';
 import { statSync } from 'node:fs';
 import type { AppContext } from '../app.ts';
 import type { Preferences, StoredSettings } from '../management.ts';
@@ -33,6 +33,9 @@ export const fields = [
   'releaseRegion',
   ...scheduleFields,
 ] as const satisfies readonly (keyof Preferences)[];
+/** Where devices on the same network find this server. Inside a container, nobody else can reach these. */
+export const addresses = () => process.env.SPHYNX_DOCKER_DASHBOARD === '1' ? [] :
+  Object.values(networkInterfaces()).flatMap(list => list ?? []).filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => a.address);
 export type TestResult = {
   status: string;
   lastSuccess: number | null;
@@ -139,7 +142,7 @@ export function snapshot(ctx: AppContext, s: StoredSettings, tests: Map<string, 
   const parsed = parserCounts(db, now, owner);
   const sources = describeIntegrations(ctx, s, now, parsed.byInstance);
   const external = new Set(integrations.filter(i => i.active && i.manifest.discovery).map(i => i.config.id));
-  const devices = db.all(
+  const devices = db.all<{ id: number; profileId: string; name: string; platform: string; lastSeen: number }>(
     `SELECT id,profile_id profileId,COALESCE(NULLIF(device_name,''),'Catro device') name,platform,last_seen_at lastSeen
     FROM device_sessions WHERE revoked_at IS NULL AND last_seen_at>:idle AND created_at>:oldest ORDER BY last_seen_at DESC`,
     { idle: now - 30 * 86400000, oldest: now - 180 * 86400000 },
@@ -225,20 +228,18 @@ export function snapshot(ctx: AppContext, s: StoredSettings, tests: Map<string, 
     unavailable: n("play_checks WHERE state='unavailable'"),
   };
   const backups = listBackups(ctx.config.dataDir);
-  const activity = db.all('SELECT time,kind,message,status FROM activity ORDER BY time DESC,id DESC LIMIT 100');
+  const activity = db.all<{ time: number; kind: string; message: string; status: string }>('SELECT time,kind,message,status FROM activity ORDER BY time DESC,id DESC LIMIT 100');
   return {
     uptime: Math.floor(process.uptime()),
     version: ctx.version,
     dbBytes: bytes(db.file) + bytes(db.file + '-wal'),
     healthy: databaseHealthy(db, now),
     alerts: alerts({ ctx, settings: s, databaseHealthy: databaseHealthy(db, now) }),
-    scheduleBounds, releaseRegions,
+    scheduleBounds: { ...preferenceBounds, ...scheduleBounds }, releaseRegions,
     catalog: visible,
     network: {
       fingerprint: ctx.tlsFingerprint, port: ctx.config.port,
-      // Inside a container these are addresses nobody else can reach.
-      addresses: process.env.SPHYNX_DOCKER_DASHBOARD === '1' ? [] :
-        Object.values(networkInterfaces()).flatMap(list => list ?? []).filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => a.address),
+      addresses: addresses(),
       docker: process.env.SPHYNX_DOCKER_DASHBOARD === '1',
     },
     backups, lastBackup: backups[0]?.at ?? null,

@@ -100,7 +100,7 @@ export async function connectionRoutes(fastify: FastifyInstance, ctx: AppContext
       throw new ApiError('PAIRING_CHANGED');
     }
     if (!ctx.db.get('SELECT 1 FROM connections WHERE id=:id AND library_synced_at IS NOT NULL', { id: result.connectionId })) {
-      void library.sync(result.connectionId, 'interactive').catch(() => req.log.warn('First library sync failed'));
+      void library.sync(result.connectionId, 'interactive').catch(() => req.log.warn({ source: 'Library' }, 'The first scan failed'));
     }
     return { ...result, ...identity(result.connectionId, profileId) };
   });

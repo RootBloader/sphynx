@@ -69,8 +69,7 @@ export async function playbackRoutes(fastify: FastifyInstance, ctx: AppContext, 
       const { key, versionId, refresh } = req.body;
       const fileId = await catalog.resolveVersion(auth.connectionId, key as PlayKey, versionId).catch(error => {
         if (error instanceof ApiError)
-          req.log.warn({ code: error.code, retryable: error.retryable, ms: Math.round(performance.now() - started) },
-            'playback version resolution failed');
+          req.log.warn({ source: 'Playback', code: error.code, ms: Math.round(performance.now() - started) }, 'This version can’t be played right now');
         throw versionError(error);
       });
       const result = await playback.resolveLibraryFile(auth.connectionId, fileId, {
@@ -78,8 +77,8 @@ export async function playbackRoutes(fastify: FastifyInstance, ctx: AppContext, 
         refresh,
       }).catch(error => { throw versionError(error); });
       req.log.info(
-        { fileId: result.file.id, ms: Math.round(performance.now() - started) },
-        'playback resolved',
+        { source: 'Playback', ms: Math.round(performance.now() - started) },
+        `File ${result.file.id} is ready to play`,
       );
       reply.header('cache-control', 'no-store');
       return result;

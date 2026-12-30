@@ -1,7 +1,23 @@
 import type { Database } from '../database/db.ts';
+import { silentLogger, type Logger } from '../logging.ts';
+
+const loggers = new WeakMap<Database, Logger>();
+/** Everything the dashboard lists under Activity also goes to this log. */
+export const logActivity = (db: Database, log: Logger) => { loggers.set(db, log); };
+export const logOf = (db: Database) => loggers.get(db) ?? silentLogger;
+
+// Names for the log. Jobs that work on the same thing share one.
+const SOURCES: Record<string, string> = {
+  'library-sync': 'Library', 'library-metadata': 'Titles', 'tmdb-pool': 'Titles', 'tmdb-trending': 'Titles', 'title-details': 'Titles', Metadata: 'Titles',
+  'catalog-refresh': 'Search', Availability: 'Search', Discovery: 'Search', acquisitions: 'Imports', 'watchlist-alerts': 'Alerts',
+  'database-maintenance': 'Database', 'session-cleanup': 'Database',
+};
+export const sourceOf = (kind: string) => SOURCES[kind] ?? (kind.startsWith('extension:') ? 'Extensions' : kind);
 
 // Only internal labels and counts. Never pass exception messages, requests or provider payloads.
-export function activity(db: Database, kind: string, message: string, failed = false) {
+/** `details` only reach the log. */
+export function activity(db: Database, kind: string, message: string, failed = false, details: Record<string, unknown> = {}) {
+  logOf(db)[failed ? 'warn' : 'info']({ source: sourceOf(kind), ...details }, message.replace(/\.$/, ''));
   db.run('INSERT INTO activity(time,kind,message,status) VALUES(:time,:kind,:message,:status)', {
     time: Date.now(),
     kind,
@@ -51,4 +67,6 @@ export function summarize(db: Database, kind: string, values: Record<string, num
       {time,kind,message}).lastInsertRowid;
   }
   current.set(kind,{bucket,id,counts});
+  // The row above grows for 15 minutes. As a log line it would repeat every few seconds.
+  logOf(db).debug({ source: sourceOf(kind) }, message);
 }

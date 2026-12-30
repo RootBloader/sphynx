@@ -26,6 +26,16 @@ export const scheduleBounds = {
   unmatchedHours: [24, 1, 168],
 } as const;
 
+/** The other numbers people can change, also as [default, minimum, maximum]. */
+export const preferenceBounds = {
+  port: [941, 1, 65535],
+  movies: [1500, 0, 5000],
+  series: [750, 0, 5000],
+  discoverySeconds: [30, 10, 86400],
+  metadataHours: [24, 1, 168],
+  maxJobs: [2, 1, 8],
+} as const;
+
 export type Schedule = Record<keyof typeof scheduleBounds, number>;
 export const scheduleFields = Object.keys(scheduleBounds) as (keyof Schedule)[];
 

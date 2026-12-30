@@ -2,7 +2,7 @@ import { removeUnknownMovieSources } from '../media/releaseQuality.ts';
 import { releaseRegions, releaseSettings } from '../catalog/homeRelease.ts';
 import { serverAccount } from './account.ts';
 import { profiles } from './profiles.ts';
-import { schedule, scheduleBounds, scheduleFields } from './schedule.ts';
+import { preferenceBounds, schedule, scheduleBounds, scheduleFields } from './schedule.ts';
 import { hkdfSync, randomBytes } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
@@ -75,16 +75,9 @@ export function validatePreferences(s: StoredSettings) {
   function range(value: number, min: number, max: number) {
     return Number.isSafeInteger(value) && value >= min && value <= max;
   }
-  if (
-    !/^[a-z0-9.:-]{1,253}$/i.test(s.host) ||
-    !range(s.port, 1, 65535) ||
-    !range(s.movies, 0, 5000) ||
-    !range(s.series, 0, 5000) ||
-    !range(s.discoverySeconds, 10, 86400) ||
-    !range(s.metadataHours, 1, 168) ||
-    !range(s.maxJobs, 1, 8)
-  )
-    throw new ConfigError('Invalid preference.');
+  if (!/^[a-z0-9.:-]{1,253}$/i.test(s.host)) throw new ConfigError('Use an address such as 0.0.0.0 for host.');
+  for (const [field, [, min, max]] of Object.entries(preferenceBounds))
+    if (!range(s[field as keyof typeof preferenceBounds], min, max)) throw new ConfigError(`Use ${min} to ${max} for ${field}.`);
   const release = releaseSettings(s);
   if (typeof release.restrictPool !== 'boolean') throw new ConfigError('Choose whether to keep checking titles people looked up once.');
   if (!range(release.continueWatchingDays, 1, 365)) throw new ConfigError('Use 1 to 365 days for Continue Watching.');

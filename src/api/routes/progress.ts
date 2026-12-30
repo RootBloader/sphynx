@@ -83,7 +83,7 @@ export async function progressRoutes(fastify: FastifyInstance, ctx: AppContext, 
         }
         scheduleIdleCheck();
       } catch {
-        app.log.error('Unable to finalize idle playback, retrying in 15 seconds');
+        app.log.error({ source: 'Playback' }, 'Couldn’t save where someone stopped watching. Trying again in 15 seconds');
         idleTimer = setTimeout(() => { idleTimer = undefined; scheduleIdleCheck(); }, 15000).unref();
       }
     }, Math.min(delay, 35000)).unref();

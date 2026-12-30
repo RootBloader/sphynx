@@ -3,17 +3,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Writable } from 'node:stream';
 import type { TestContext } from 'node:test';
 import { createWebDAV } from '../extensions/webdav/src/index.ts';
 import { packPackage, readPackage } from '../sdk/src/archive.ts';
 import { serveExtension, type ExtensionDefinition } from '../sdk/src/extension.ts';
 import { memoryTransports } from '../sdk/src/rpc.ts';
-import { buildApp, defaultLogger, VERSION, type BuildOptions } from '../src/app.ts';
+import { buildApp, VERSION, type BuildOptions } from '../src/app.ts';
 import { loadConfig, type AppConfig } from '../src/config/config.ts';
 import { serverAccount } from '../src/config/account.ts';
 import { Database } from '../src/database/db.ts';
 import { migrate } from '../src/database/migrations.ts';
+import { createLogger } from '../src/logging.ts';
 import { ExtensionHost } from '../src/extensions/host.ts';
 import { mirrorIntegrations } from '../src/extensions/mirror.ts';
 import { PackageStore } from '../src/extensions/packages.ts';
@@ -38,16 +38,20 @@ export function memoryDb(): Database {
   return db;
 }
 
-/** A database file in its own data folder, without the encryption key that opening a store saves for it. */
-export function fileDb(t: TestContext) {
+/** An empty data folder. Removed afterwards, with the encryption key that opening a store saves for it. */
+export function dataFolder(t: TestContext) {
   const dir = mkdtempSync(path.join(tmpdir(), 'stream-config-'));
-  const db = new Database(path.join(dir, 'app.db'));
   t.after(() => {
-    db.close();
     if (process.platform === 'darwin') spawnSync('/usr/bin/security',
       ['delete-generic-password', '-s', 'io.github.rootbloader.sphynx', '-a', createHash('sha256').update(dir).digest('hex')]);
     rmSync(dir, { recursive: true, force: true });
   });
+  return dir;
+}
+
+export function fileDb(t: TestContext) {
+  const dir = dataFolder(t), db = new Database(path.join(dir, 'app.db'));
+  t.after(() => db.close());
   return { dir, db };
 }
 
@@ -98,12 +102,9 @@ export function memoryLaunch(definitions: Record<string, () => ExtensionDefiniti
 }
 
 /** Collects every log line so tests can assert that no secret was written. */
-export class LogCapture extends Writable {
+export class LogCapture {
   readonly lines: string[] = [];
-  override _write(chunk: Buffer, _enc: string, done: () => void): void {
-    this.lines.push(chunk.toString('utf8'));
-    done();
-  }
+  readonly logger = createLogger({ level: 'debug', format: 'json', write: line => { this.lines.push(line + '\n'); } });
   get text(): string {
     return this.lines.join('');
   }
@@ -153,7 +154,7 @@ export async function testApp(t: TestContext, opts: TestOptions = {}) {
     config.integrations = next;
     await host.apply(config);
     mirrorIntegrations(db, packages, config);
-    const result = await buildApp({ ...opts, config, db, host, logger: { ...(defaultLogger('debug') as object), stream: logs } });
+    const result = await buildApp({ ...opts, config, db, host, logger: logs.logger });
     built.push(result);
     await result.app.ready();
     return result;

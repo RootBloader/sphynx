@@ -130,11 +130,27 @@ Add `--data-dir PATH` to keep data somewhere other than `data/`. `npm start -- -
 
 | Variable | Use |
 | --- | --- |
+| `SPHYNX_LOG_LEVEL` | `debug`, `info`, `warn` or `error`. The default is `info` |
+| `SPHYNX_LOG_FORMAT` | `color`, `plain` or `json`. The default is `color` in a terminal & in the Docker image, & `plain` anywhere else |
+| `SPHYNX_DATA_DIR` | The data folder. The Docker image uses `/data` |
 | `SPHYNX_DOCKER_DASHBOARD` | Makes the dashboard reachable through Docker's port mapping. Publish it on `127.0.0.1` only |
 | `SPHYNX_CONTAINER_PORT` | The API port for the Docker health check, if it isn't 941 |
 | `BACKUP_KEEP` | How many copies `node src/backup.ts` keeps when it runs. All by default |
 
 `node src/backup.ts` copies the database into `data/backups/` while the server runs, so you can put it on a schedule. In Docker, run `docker compose exec sphynx node src/backup.ts /data`. These copies don't include the encryption key. The server's daily cleanup deletes the oldest ones beyond **Settings → Backups → Automatic backups to keep**, which is 7 by default & keeps all of them at 0.
+
+### Logs
+
+Sphynx writes one line per event to its standard output, with the time, the level & the part of the server it came from:
+
+```text
+[2026-12-30 14:32:07] [INF] [Library] 3 new items found (412 ms)
+[2026-12-30 14:32:09] [WRN] [API] GET /v1/account/status 401 (code UNAUTHORIZED, from 192.0.2.10, 2 ms)
+```
+
+Levels have their own color: green for `INF`, yellow for `WRN` & red for `ERR`. With Docker, `docker compose logs -f sphynx` shows the same colors. A terminal leaves out the date.
+
+At `info`, the log has everything from the dashboard's activity list, what extensions report & each API request answered with 401, 403, 429 or a 5xx error. `debug` adds every other request & the background jobs that had nothing to do. To collect logs with another program, set `SPHYNX_LOG_FORMAT` to `json`, which writes one JSON object per line.
 
 ### Security
 
@@ -162,7 +178,7 @@ For a certificate that browsers & devices already trust, put a proxy such as Cad
 
 Anyone who can reach the API port can read `/ready`, `/v1/server/info` & `/openapi.json` without signing in, which includes the server's version. Everything about your library needs a session.
 
-Sphynx itself contacts only `api.themoviedb.org`; extensions contact the services you set up in them. Catro loads artwork from `image.tmdb.org` & video from your storage, so both see the viewer's IP address. The server's output lists each API request with its path & the device's IP address. PINs, tokens & search text are left out.
+Sphynx itself contacts only `api.themoviedb.org`; extensions contact the services you set up in them. Catro loads artwork from `image.tmdb.org` & video from your storage, so both see the viewer's IP address. The [log](#logs) lists API requests answered with 401, 403, 429 or a 5xx error, with their path & the device's IP address. At the `debug` level it lists all of them. PINs, tokens & search text are left out.
 
 ## Extensions
 

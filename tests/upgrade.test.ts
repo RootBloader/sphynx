@@ -9,6 +9,7 @@ import { storeKey } from '../src/config/keys.ts';
 import { openStore } from '../src/config/store.ts';
 import { migrate, schemaVersion } from '../src/database/migrations.ts';
 import { ExtensionHost } from '../src/extensions/host.ts';
+import { silentLogger } from '../src/logging.ts';
 import { encryptSecret, hashToken, newSessionToken } from '../src/security/crypto.ts';
 import { FakeCloud, cloudItem } from './cloud.ts';
 import { bearer, cloud, fileDb, integration, memoryLaunch, records, testPackages } from './helpers.ts';
@@ -100,7 +101,7 @@ test('a server with stored data keeps its devices, files and history when it sta
       </d:multistatus>`, { status: 207 }) }),
   }) });
   await host.apply(opened);
-  const { app, ctx } = await buildApp({ db, store, host, config: store.config(), logger: false });
+  const { app, ctx } = await buildApp({ db, store, host, config: store.config(), logger: silentLogger });
   t.after(async () => { await app.close(); await host.close(); });
   const status = async (id: string) => (await app.inject({ url: '/v1/account/status', headers: bearer(tokens[id]!) })).statusCode;
   assert.deepEqual([await status(owner), await status(guest)], [200, 401]);

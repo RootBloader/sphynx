@@ -16,6 +16,10 @@ services:
       # - "941:941"
     environment:
       SPHYNX_DOCKER_DASHBOARD: "1"
+      # Times in "docker compose logs" are UTC. Use your own time zone instead:
+      # TZ: Europe/Amsterdam
+      # For a tool that collects logs, "json" writes one JSON object per line & "plain" leaves out the colors.
+      # SPHYNX_LOG_FORMAT: json
     volumes:
       - sphynx-data:/data
     # The app only writes to /data. Everything else is read-only.

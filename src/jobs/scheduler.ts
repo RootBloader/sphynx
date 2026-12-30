@@ -1,4 +1,4 @@
-import { activity, jobMessage, summarize } from '../admin/events.ts';
+import { activity, jobMessage, sourceOf, summarize } from '../admin/events.ts';
 import type { Database } from '../database/db.ts';
 
 export interface JobContext {
@@ -21,6 +21,7 @@ export interface JobDefinition {
 }
 
 export interface SchedulerLogger {
+  debug: (obj: Record<string, unknown>, msg: string) => void;
   info: (obj: Record<string, unknown>, msg: string) => void;
   warn: (obj: Record<string, unknown>, msg: string) => void;
   error: (obj: Record<string, unknown>, msg: string) => void;
@@ -77,7 +78,7 @@ export class Scheduler {
       `UPDATE job_state SET status = 'failed', last_error = 'interrupted by restart', locked_until = NULL
        WHERE status = 'running'`,
     ).changes;
-    if (interrupted > 0) this.log.warn({ interrupted }, 'jobs interrupted by the last shutdown were marked failed');
+    if (interrupted > 0) this.log.warn({ source: 'Jobs' }, `${interrupted} unfinished ${interrupted === 1 ? 'job' : 'jobs'} from the last run will start again`);
     for (const job of this.jobs.values()) {
       this.db.run(
         `INSERT INTO job_state (name, next_run_at) VALUES (:n, :next) ON CONFLICT (name) DO NOTHING`,
@@ -163,7 +164,7 @@ export class Scheduler {
       try {
         const result = await job.run({
           signal: controller.signal,
-          log: (message, fields) => this.log.info({ job: job.name, ...fields }, message),
+          log: (message, fields) => this.log.info({ source: sourceOf(job.name), ...fields }, message),
         });
         const finished = this.now();
         const next = typeof result?.againMs === 'number' ? finished + result.againMs : job.nextDue ? Math.max(finished + job.intervalMs, job.nextDue(finished)) : job.fixedCadence
@@ -180,9 +181,8 @@ export class Scheduler {
             deferred:Number(result?.deferred ?? 0), skipped:Number(result?.skipped ?? 0)}, finished);
         } else {
           const detail = jobMessage(job.name, result ?? {});
-          if (detail) activity(this.db, job.name, detail, !!result?.failed);
-          if (!detail) return;
-          this.log.info({ job: job.name, durationMs: finished - started, ...(result ?? {}) }, 'job finished');
+          if (detail) activity(this.db, job.name, detail, !!result?.failed, { ms: finished - started });
+          else this.log.debug({ source: sourceOf(job.name), ms: finished - started }, `${job.name} had nothing to do`);
         }
       } catch {
         const finished = this.now();
@@ -200,11 +200,9 @@ export class Scheduler {
              failure_count = :f, next_run_at = :next, locked_until = NULL WHERE name = :n`,
           { n: job.name, t: finished, e: message.slice(0, 500), d: finished - started, f: failures, next: finished + retryIn },
         );
-        if (interrupted) this.log.info({ job: job.name, retryInMs: retryIn }, 'job interrupted by shutdown');
-        else {
-          activity(this.db,job.name,'Didn’t finish. Sphynx will try again.',true);
-          this.log.error({ job: job.name, failures, retryInMs: retryIn, err: message }, 'job failed');
-        }
+        if (interrupted) this.log.debug({ source: sourceOf(job.name) }, `${job.name} was stopped with the server`);
+        else activity(this.db, job.name, 'Didn’t finish. Sphynx will try again.', true,
+          { job: job.name, failures, reason: message, retry: `in ${Math.round(retryIn / 1000)} s` });
       } finally {
         clearTimeout(timeout);
         this.running.delete(job.name);

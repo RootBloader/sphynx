@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Scheduler } from '../src/jobs/scheduler.ts';
-import { memoryDb } from './helpers.ts';
+import { logActivity } from '../src/admin/events.ts';
+import { LogCapture, memoryDb } from './helpers.ts';
 
 test('a job woken before the scheduler starts runs soon instead of keeping its saved due time', async t => {
   const db = memoryDb();
   const at = 1_000_000, day = 86_400_000;
-  const log = { info() {}, warn() {}, error() {} };
+  const log = { debug() {}, info() {}, warn() {}, error() {} };
   const scheduler = new Scheduler(db, log, 2, () => at);
   t.after(async () => { await scheduler.stop(); db.close(); });
   const due = (name: string) => db.get<{ next_run_at: number }>('SELECT next_run_at FROM job_state WHERE name=:name', { name })!.next_run_at;
@@ -30,8 +31,8 @@ test('a job woken before the scheduler starts runs soon instead of keeping its s
 
 test('stopping the server mid-run is not recorded as a failed job', async t => {
   const db = memoryDb();
-  const errors: string[] = [];
-  const log = { info() {}, warn() {}, error(_: unknown, msg: string) { errors.push(msg); } };
+  const logs = new LogCapture(), log = logs.logger;
+  logActivity(db, log);
   const scheduler = new Scheduler(db, log, 2);
   t.after(() => db.close());
   const state = (name: string) => db.get<{ status: string; last_error: string; failure_count: number; next_run_at: number }>(
@@ -48,7 +49,8 @@ test('stopping the server mid-run is not recorded as a failed job', async t => {
   await scheduler.stop();
 
   assert.deepEqual(failed(), ['broken'], 'only the job that broke by itself is reported');
-  assert.deepEqual(errors, ['job failed']);
+  const warnings = logs.lines.map(line => JSON.parse(line)).filter(line => line.level === 'warn');
+  assert.deepEqual(warnings.map(w => [w.job, w.reason, w.failures]), [['broken', 'job failed', 1]]);
   const long = state('long');
   assert.deepEqual([long.status, long.last_error, long.failure_count], ['failed', 'interrupted by restart', 0]);
   assert.ok(long.next_run_at <= Date.now() + 30_000, 'and it runs again soon after the next start');
