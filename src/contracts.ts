@@ -74,6 +74,15 @@ export interface DiscoveryQuery {
   onUnanswered?: () => void;
   refresh?: boolean;
   missMinutes?: number;
+  /** Finds this episode in a pack that files it under another number, by its title. */
+  titled?: {
+    /** A word every such file name has. */
+    word: string;
+    /** Whether a file has exactly this episode's title but another number. */
+    holds: (name: string) => boolean;
+    /** Whether a file with this episode's number can be this episode. */
+    fits: (name: string) => boolean;
+  };
   /** Set only for a special, which is identified by name. See catalog/specials.ts. */
   specials?: import('./catalog/specials.ts').Specials;
   /** Free text to search for instead of the title and episode number. */
@@ -88,6 +97,8 @@ export interface ProviderResult {
 }
 export interface Candidate extends ProviderResult {
   packFile?: boolean;
+  /** The pack files it under another number. `name` has this episode's instead. */
+  titled?: boolean;
   providers: string[]; confidence: number; height: number|null; hdr: boolean; codec: string|null;
 }
 export interface ContentSourceProvider {

@@ -41,6 +41,12 @@ async function open(t: TestContext, show: Show, seasons: Episode[][], search: Se
       const { availability, sources } = await catalog.sources(c, key(season, n));
       return [availability, ...new Set(sources.map(s => s.name))];
     },
+    /** The library file that plays when a viewer picks the first version. */
+    play: async (season: number, n: number) => {
+      const [first] = (await catalog.sources(c, key(season, n))).sources;
+      const { sources, preparedId } = await catalog.sources(c, key(season, n), { register: first!.id });
+      return sources.find(source => source.id === preparedId)?.name;
+    },
     missed: (season: number, n: number) => !!db.get("SELECT 1 FROM play_checks WHERE play_key=:key AND state='unavailable'", { key: key(season, n) }),
   };
 }
@@ -123,6 +129,32 @@ test('duplicate entries on TMDB no longer point later episodes at the wrong file
   await flat.ctx.services.library.sync(flat.c, 'interactive');
   await matchLibrary(flat.ctx, flat.now, new AbortController().signal);
   assert.deepEqual(flat.db.all<{ k: string }>('SELECT play_key k FROM mapped_files ORDER BY 1').map(r => r.k), ['episode:91:1:5', 'episode:91:1:6']);
+});
+
+test('a pack in another order opens the file whose title is right', async t => {
+  const titles = ['Arrival', 'Harvest', 'The Ferry', 'Winter', 'Harbor Lights'];
+  const show = { id: 92, name: 'Copper Bay', seasons: [{ season_number: 1, episode_count: 5 }, { season_number: 2, episode_count: 2 }] };
+  const seasons = [titles.map(name => ({ name })), [{ name: 'Homecoming' }, { name: 'Winter' }]];
+  const s = await open(t, show, seasons, (_, { mode }) => mode === 'search' ? [{ releaseId: 'a'.repeat(40), name: 'Copper Bay Complete Series 1080p' }] : []);
+  const files = ['S01E01 - Arrival', 'S01E02 - The Ferry', 'S01E03 - Winter', 'S01E04 - Harvest', 'S01E05 - Unlisted Name', 'S02E01 - Homecoming'].map(n => `Copper Bay - ${n} - SD DVD.mkv`);
+  s.fake.ready.set('a'.repeat(40), pack(...files));
+  const found = (n: number, title: string) => ['account_access_required', `Copper Bay - S01E0${n} - ${title} - SD DVD.mkv`];
+  assert.deepEqual(await s.check(1, 1), found(1, 'Arrival'));
+  assert.deepEqual(await s.check(1, 2), found(2, 'Harvest'));
+  assert.deepEqual(await s.check(1, 3), found(3, 'The Ferry'));
+  assert.deepEqual(await s.check(1, 5), ['unavailable'], 'the pack is out of order, so a number alone proves nothing');
+  // Two episodes are called Winter. The file could be either one.
+  await s.check(2, 1);
+  s.db.exec('DELETE FROM play_checks');
+  assert.deepEqual(await s.check(1, 4), ['unavailable']);
+
+  // Playing it adds the whole pack, and the library picks the same file.
+  s.fake.onCall = method => { if (method === 'add') s.account.items.push(cloudItem(9, 'a'.repeat(40), files.map((name, i) => [i, name, 500_000_000]))); };
+  assert.equal(await s.play(1, 2), files[3]);
+  assert.deepEqual(s.fake.added, ['a'.repeat(40)]);
+  await matchLibrary(s.ctx, s.now, new AbortController().signal);
+  const placed = s.db.all<{ k: string; name: string }>("SELECT play_key k,short_name name FROM mapped_files WHERE play_key GLOB 'episode:92:1:[123]' ORDER BY 1");
+  assert.deepEqual(placed.map(r => [r.k, r.name]), [['episode:92:1:1', files[0]], ['episode:92:1:2', files[3]], ['episode:92:1:3', files[1]]]);
 });
 
 test('a film whose name ends in a year is searched with its release year as well', async t => {

@@ -2,6 +2,7 @@ import { coordinates, inventoryMatch, inventoryParams } from '../catalog/episode
 import { specialsFor } from '../catalog/specials.ts';
 import type { Candidate, DiscoveryQuery } from '../contracts.ts';
 import type { Database } from '../database/db.ts';
+import { episodeMarker } from '../media/fileInfo.ts';
 import { match, merge } from './match.ts';
 
 // Only reuse a release returned for this account, provider revision and series.
@@ -37,11 +38,45 @@ export function packFiles(db: Database, q: DiscoveryQuery, provider: string, rev
          AND ${inventoryMatch} LIMIT :limit`,
     {account:q.connectionId, pattern:'episode:'+series+':*', provider, revision, regular, now, pairs, last, limit}));
   const found: Candidate[] = [];
+  const titled = q.titled ? titledFiles(db, q, provider, revision, regular, now) : [];
+  const fitting = new Set(rows.filter(f => titled.length && q.titled!.fits(f.name)).map(f => f.releaseId));
+  for (const file of titled) {
+    if (fitting.has(file.releaseId)) continue;
+    const candidate = match(q, {releaseId:file.releaseId, name:file.name, sizeBytes:file.bytes ?? undefined, authorized:true}, provider);
+    if (candidate) found.push({...candidate, packFile:true, titled:true});
+  }
+  const moved = new Set(found.map(m => m.releaseId));
   for (const file of rows) {
+    if (moved.has(file.releaseId)) continue;
     const candidate = match(q, {releaseId:file.releaseId, name:file.name, sizeBytes:file.bytes ?? undefined, authorized:true}, provider);
     if (candidate) found.push({...candidate, packFile:true});
   }
   return merge(found);
+}
+
+/** Files of the same packs that have this episode's title and another's number, renamed to this number. */
+function titledFiles(db: Database, q: DiscoveryQuery, provider: string, revision: string, regular: string, now: number) {
+  const [, series, season] = q.key.split(':');
+  const [[s, n]] = coordinates(q) as [[number, number]];
+  return db.all<{releaseId: string; name: string; bytes: number | null}>(
+    `SELECT f.release_id releaseId,f.name,f.bytes FROM release_episode_files f
+       JOIN release_availability o ON o.release_id=f.release_id AND o.state='ready' AND o.expires_at>:now
+       WHERE f.season>0 AND instr(lower(f.name),:word) AND f.release_id IN (
+         SELECT json_extract(j.value,'$.releaseId') FROM discovery_results r JOIN json_each(r.candidates) j
+           WHERE r.connection_id=:account AND r.media_key GLOB :season AND r.provider=:provider AND r.revision=:revision AND r.expires_at>:now
+             AND json_extract(j.value,'$.authorized')=1 AND json_extract(j.value,'$.confidence')>=0.9
+             AND json_extract(j.value,'$.key')=r.media_key AND json_extract(j.value,'$.packFile') IS NULL
+             AND json_extract(j.value,'$.libraryFileId') IS NULL
+         UNION SELECT p.release_id FROM discovery_packs p JOIN discovery_results r USING(connection_id,media_key,provider)
+           WHERE p.connection_id=:account AND p.media_key GLOB :series AND p.provider=:provider
+             AND r.revision IN (:revision,:regular) AND r.expires_at>:now)
+       GROUP BY f.release_id,f.name LIMIT 500`,
+    { account: q.connectionId, provider, revision, regular, now, word: q.titled!.word,
+      season: `episode:${series}:${season}:*`, series: `episode:${series}:*` })
+    .filter(f => q.titled!.holds(f.name)).map(f => {
+      const marker = episodeMarker(f.name)!, pad = (part: number) => String(part).padStart(2, '0');
+      return { ...f, name: f.name.slice(0, marker.index) + `S${pad(s)}E${pad(n)}` + f.name.slice(marker.end) };
+    });
 }
 
 // Placeholders belong to one season's numbering.

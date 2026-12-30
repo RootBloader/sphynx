@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { packLayout, placeEpisodes, reorderedSeasons, type EpisodeName } from '../src/catalog/episodePlacement.ts';
+import { packLayout, placeEpisodes, reorderedSeasons, titledAs, type EpisodeName } from '../src/catalog/episodePlacement.ts';
 import { absoluteLabel, broadcastLengths, coordinates, episodeOrder, episodeTitles, listedNumber, matchesEpisode, placeholderNumbers, plainNumber, verifiedLengths } from '../src/catalog/episodeOrder.ts';
 import { alternateSearch } from '../src/discovery/identity.ts';
 import { numberedReleases } from '../src/discovery/match.ts';
@@ -111,6 +111,39 @@ test('an episode title outranks its number, but only when it is complete and uni
   assert.deepEqual(place('Show.S01E01.Karussell.1080p.mkv', 1), ['1x1']);
   assert.deepEqual(place('Show.S01E01.PROPER.1080p.mkv', 1), ['1x1']);
   assert.equal(place('Show.S01E05.Echo.1080p.mkv', 5), null);
+});
+
+test('a title still places a file when release tags or small wording differences surround it', () => {
+  const names: EpisodeName[] = ['Pilot', 'Harbor Lights', "Morris's Party", 'Milk Run', 'Night Ferry (1)', 'Night Ferry (2)', 'Low Tide / High Water', 'The Long Goodbye', 'The Keeper', 'The DVD']
+    .map((name, i) => ({ season: 1, number: i + 1, name }));
+  const place = (file: string, n: number) => placeEpisodes(`Show S01E${String(n).padStart(2, '0')} ${file}.mkv`, 1, [n], names)?.map(p => p.number) ?? null;
+  // Release tags that could also be words of a title.
+  for (const tags of ['[R]', '- SD DVD', '(1080-A12)', 'PL 1080p', 'BDRip1080p_rus', '- 1992 - 1080p', '[12A34BC5]'])
+    assert.deepEqual(place('Harbor Lights ' + tags, 4), [2], tags);
+  assert.deepEqual(place('003 - Harbor Lights', 3), [2]);
+  // Possessives, articles and part numbers.
+  assert.deepEqual(place("Morris' Party", 5), [3]);
+  assert.deepEqual(place('The Milk Run', 5), [4]);
+  assert.deepEqual(place('Night Ferry part 2', 9), [6]);
+  assert.equal(place('Night Ferry', 9), null, 'either part');
+  // Half of an entry is only that entry when the number agrees.
+  assert.deepEqual(place('High Water', 7), [7]);
+  assert.equal(place('High Water', 8), null);
+  assert.deepEqual(place('The Long Goodbye Part 1', 8), [8]);
+  assert.equal(place('The Long Goodbye Part 2', 9), null);
+  // A title TMDB doesn't list proves nothing.
+  assert.deepEqual(place('The One With Another Name', 1), [1]);
+  assert.deepEqual(place('Harbor Lights - A Second Story', 2), [2]);
+  assert.deepEqual(place('The Keeper - The DVD', 10), [10], 'the last word reads as a release tag');
+  // Until the season is known, its titles can't be compared.
+  assert.deepEqual(placeEpisodes('Show S02E03 The Milk Run.mkv', 2, [3], names), [{ season: 2, number: 3 }]);
+
+  // One file listed under two names is still one contradiction.
+  assert.deepEqual([...reorderedSeasons(['Show S01E04 Harbor Lights.mkv', 'Show (2019) S01E04 Harbor Lights.mkv'], names)], []);
+
+  assert.ok(titledAs('Show S01E04 Harbor Lights.mkv', { season: 1, number: 2 }, names));
+  assert.ok(!titledAs('Show S01E02 Harbor Lights.mkv', { season: 1, number: 2 }, names), 'numbered the same');
+  assert.ok(!titledAs('Show S01E05 The Milk Run.mkv', { season: 1, number: 4 }, names), 'worded differently');
 });
 
 test('a pack that splits its seasons differently is translated only when every boundary proves it', () => {

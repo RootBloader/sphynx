@@ -26,16 +26,22 @@ function listed(episodes: readonly EpisodeName[], { season, number }: Place): Pl
 // These say nothing about which episode it is, or also occur as release tags.
 const vague = /^(?:(?:episode|part|chapter|episodio|capitulo|folge|epizod|week|day|night|round|season|series)(?: \d+)*|[\d ]+|pilot|finale|(?:season|series) (?:finale|premiere)|premiere|final|extended|uncut|limited|complete|specials?|recap|reunion|english|french|german|italian|spanish|castellano|latino|japanese|korean|russian|polish|hindi|tamil|telugu|turkish|dutch|danish|swedish|norwegian|finnish|nordic|portuguese|chinese|mandarin|cantonese|arabic|hebrew|greek|czech|hungarian|ukrainian|thai|vietnamese|multi|dual)$/;
 
-type Prepared = { place: Place; name: string }[];
+type Prepared = { place: Place; name: string; loose: string; base: string; parts: string[] }[];
 const prepared = new WeakMap<readonly EpisodeName[], Prepared>();
 // File names write "It's" as "It_s", so spaces can't be relied on.
 const joined = (title: string) => title.replaceAll(' ', '');
+// "Thomas' Party" and "The Milk Run" are "Thomas's Party" and "Milk Run" elsewhere.
+const loosely = (list: string[]) => list.filter(w => !/^(?:the|an?|and)$/.test(w)).map(w => w.replace(/(?<=..)s+$/, '')).join('');
+const withoutPart = (list: string[]) => list.length > 1 && /^\d$/.test(list.at(-1)!) ? list.slice(0, -1) : list;
+// Release tags that `technical` leaves out because a title could hold them too.
+const trailing = /^(?:sd|hd|r|(?:19|20)\d\d|[\da-f]{8}|(?:bd|br|dvd|web|hd|tv)rip\d*p?|hd\d{3,4}p?|pl|ru|rus|ukr?|ita?|eng?|ger|deu|fre?|fra|esp?|spa|lat|cze?|hun?|tur?|swe|nor|dan|fin|nld|kor|hin)$/;
 
 /** The words between the episode number and the release tags, when they could be a title. */
 export function titleAfterNumber(name: string): string | undefined {
   const base = name.split(/[\\/]/).at(-1)!, marker = episodeMarker(base);
   if (!marker) return;
-  const label = words(base.slice(marker.end)), end = label.findIndex(word => technical.test(word));
+  // "(1080-A12)" and a final "[R]" are never part of a title.
+  const label = words(base.slice(marker.end).replace(/[[(](?:2160|1080|720|576|480)\b.*$|(?:\s*\[[^\]]*\])+(?=\.\w{2,4}$|$)/, '')), end = label.findIndex(word => technical.test(word));
   const title = (end < 0 ? label : label.slice(0, end)).join(' ');
   return title.length < 4 || vague.test(title) ? undefined : title;
 }
@@ -46,14 +52,18 @@ export function titleAfterNumber(name: string): string | undefined {
  *
  * Only a whole title counts, so "Home Again 1080p" is never the episode "Home". Several
  * titles in a row describe one file that holds those episodes, in the file's own order.
+ *
+ * The list is empty when the title belongs to another episode that this file can't stand
+ * for, such as half of a double episode. `exact` leaves out titles that TMDB words differently.
  */
-export function placesByTitle(name: string, episodes: readonly EpisodeName[]): Place[][] | undefined {
+export function placesByTitle(name: string, episodes: readonly EpisodeName[], exact = false): Place[][] | undefined {
   const title = titleAfterNumber(name);
   if (!title) return;
   let known = prepared.get(episodes);
   if (!known) prepared.set(episodes, known = episodes.map(e => {
-    const name = words(e.name).join(' ');
-    return { place: { season: e.season, number: e.number }, name: vague.test(name) ? '' : joined(name) };
+    const list = words(e.name), name = list.join(' '), parts = e.name.split('/').map(part => loosely(words(part)));
+    return { place: { season: e.season, number: e.number }, name: vague.test(name) ? '' : joined(name),
+      loose: loosely(list), base: loosely(withoutPart(list)), parts: parts.length > 1 ? parts : [] };
   }).filter(e => e.name.length > 1));
   const found: Place[][] = [];
   const read = (rest: string, span: Place[]) => {
@@ -64,9 +74,36 @@ export function placesByTitle(name: string, episodes: readonly EpisodeName[]): P
   read(joined(title), []);
   // "Mom's Birthday Episode" is how some releases write "Mom's Birthday".
   if (!found.length && /\bepisode\b/.test(title)) read(joined(title.replace(/\bepisode\b/g, '')), []);
-  // One episode's whole title beats the same words read as two shorter ones.
-  const fewest = Math.min(...found.map(span => span.length));
-  return found.length ? found.filter(span => span.length === fewest) : undefined;
+  if (found.length) {
+    // One episode's whole title beats the same words read as two shorter ones.
+    const fewest = Math.min(...found.map(span => span.length));
+    return found.filter(span => span.length === fewest);
+  }
+  // Anything looser needs the claimed season's own titles to compare with. "Halloween II" is
+  // only half of "Halloween" until the season that lists it is known.
+  const marker = episodeMarker(name.split(/[\\/]/).at(-1)!)!;
+  const claimed = listed(episodes, { season: marker.season, number: marker.episodes[0]! });
+  if (!marker.episodes.length || !episodes.some(e => e.season === claimed.season)) return;
+  let list = title.split(' ');
+  // "024 - Off the Rails" repeats the number.
+  if (/^\d{1,4}$/.test(list[0]!) && list.length > 1) read(joined((list = list.slice(1)).join(' ')), []);
+  while (!found.length && list.length > 1 && trailing.test(list.at(-1)!)) read(joined((list = list.slice(0, -1)).join(' ')), []);
+  return found.length ? found : exact ? undefined : placesByWording(list, known, claimed);
+}
+
+/** The same for a title that TMDB words a little differently. It places a file only within its own season. */
+function placesByWording(list: string[], known: Prepared, claimed: Place): Place[][] | undefined {
+  const loose = loosely(list), base = loosely(withoutPart(list));
+  // "The Responsible - The DVD" loses its last word to the release tags.
+  if (loose.length < 5 || vague.test(list.join(' ')) || /^(?:the|an?|and)$/.test(list.at(-1)!)) return;
+  const own = (place: Place) => place.season === claimed.season && place.number === claimed.number;
+  let same = known.filter(e => e.loose === loose);
+  // TMDB can number the parts of a story when the file doesn't.
+  if (!same.length && base === loose) same = known.filter(e => e.base === loose);
+  if (same.length) return same.filter(e => e.place.season === claimed.season).map(e => [e.place]);
+  // The other way round, the file holds one part of a single entry.
+  const partly = known.filter(e => e.parts.includes(loose) || base !== loose && base.length > 4 && e.loose === base);
+  return partly.length ? partly.filter(e => own(e.place)).map(e => [e.place]) : undefined;
 }
 
 /** Where a pack's own numbering puts an episode on TMDB, or null when that can't be known. */
@@ -142,17 +179,28 @@ export function placeEpisodes(name: string, season: number, numbers: readonly nu
   return first && places.every((p, i) => p?.season === first.season && p.number === first.number + i) ? places.map(p => listed(episodes, p!)) : null;
 }
 
+/** Whether a file numbered as another episode has exactly this one's title. */
+export function titledAs(name: string, place: Place, episodes: readonly EpisodeName[]): boolean {
+  const marker = episodeMarker(name.split(/[\\/]/).at(-1)!);
+  if (marker?.episodes.length !== 1) return false;
+  const claimed = listed(episodes, { season: marker.season, number: marker.episodes[0]! });
+  const titled = placesByTitle(name, episodes, true), first = titled?.length === 1 ? titled[0]![0]! : undefined;
+  return first?.season === place.season && first.number === place.number &&
+    (claimed.season !== place.season || claimed.number !== place.number);
+}
+
 /** Seasons of a pack in which titles contradict the numbers more often than they confirm them. */
 export function reorderedSeasons(names: readonly string[], episodes: readonly EpisodeName[]): Set<number> {
-  const score = new Map<number, { moved: number; kept: number }>();
+  // A pack can list one file under two names. Count its episode once.
+  const score = new Map<number, { moved: Set<number>; kept: Set<number> }>();
   for (const name of names) {
     const marker = episodeMarker(name.split(/[\\/]/).at(-1)!), titled = marker?.episodes.length && placesByTitle(name, episodes);
     if (!titled) continue;
-    const season = score.get(marker.season) ?? { moved: 0, kept: 0 };
+    const season = score.get(marker.season) ?? { moved: new Set(), kept: new Set() };
     score.set(marker.season, season);
     const own = listed(episodes, { season: marker.season, number: marker.episodes[0]! });
-    if (titled.some(([first]) => first!.season === own.season && first!.number === own.number)) season.kept++;
-    else season.moved++;
+    if (titled.some(([first]) => first!.season === own.season && first!.number === own.number)) season.kept.add(own.number);
+    else season.moved.add(own.number);
   }
-  return new Set([...score].filter(([, s]) => s.moved > 1 && s.moved > s.kept).map(([season]) => season));
+  return new Set([...score].filter(([, s]) => s.moved.size > 1 && s.moved.size > s.kept.size).map(([season]) => season));
 }

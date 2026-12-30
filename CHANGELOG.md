@@ -5,6 +5,8 @@ What changes in each version of Sphynx, newest first.
 ## [Unreleased]
 
 - **Episode files.** Names that carry an audio layout, such as `DDP5.1` or `AAC2.0`, are matched in shows whose seasons are numbered differently on TMDB. They were read as half episodes & refused.
+- **Wrong episodes.** A file whose title belongs to another episode is refused even when a tag such as `[R]` or `SD DVD` follows the title, or the wording differs a little. Half of a double episode no longer stands in for a different one.
+- **Packs in another order.** When a pack has an episode under another number, the file with that episode's title opens.
 - **Episode search.** An anime episode that files number without a season, such as `Show - 1225`, is also looked for in the show's full list of releases.
 - **Double broadcasts.** Entries that TMDB lists as `duplicate` no longer shift every later episode onto the wrong file. They show as unavailable. Autoplay & Continue Watching pass over them.
 - **Movie search.** A movie whose title ends in a year, such as Blade Runner 2049, is also searched with its release year.

@@ -1,6 +1,6 @@
 import { releaseHeight } from '../media/releaseQuality.ts';
 import { filterResults, orderSources } from '../extensions/hooks.ts';
-import { knownEpisodes, packLayout, placeEpisodes, reorderedSeasons } from './episodePlacement.ts';
+import { knownEpisodes, packLayout, placeEpisodes, reorderedSeasons, titledAs } from './episodePlacement.ts';
 import { broadcastLengths, broadcastNumber, episodeOrder, listedNumber, plainNumber, inventoryMatch, inventoryParams, episodeTitles, matchesEpisode, placeholderNumbers } from './episodeOrder.ts';
 import { specialNumber, specialsFor } from './specials.ts';
 import type { CheckAvailability } from './availabilityBatch.ts';
@@ -747,13 +747,25 @@ export class CatalogService {
       }
       const absolute = target && !specials && !seasonLengths
         ? plainNumber(this.metadata.seasons(row), Number(season), target.number, seasonRows[0]?.number) : undefined;
+      // Packs often follow another order than TMDB. The longest plain word narrows down their files.
+      const word = target && !specials && !seasonLengths
+        ? target.name?.toLowerCase().match(/[a-z\d]{4,}/g)?.sort((a, b) => b.length - a.length)[0] : undefined;
+      const titled = word ? {
+        word, fits: validSpan,
+        holds: (name: string) => {
+          // Two seasons can share a title, so the season the file claims must be known as well.
+          const claimed = episodeMarker(name)?.season;
+          return titledAs(name, { season: Number(season), number: target!.number }, listed) &&
+            (listed.some(e => e.season === claimed) || !this.metadata.seasons(row).some(s => s.number === claimed && s.episodeCount > 0));
+        },
+      } : undefined;
       let updatedMovie: Row | undefined;
       let unanswered = false;
       const imports = this.ctx.storage.imports;
       const query = {
         ...(imports && { acceptsRelease: (id: string) => imports.eligible(id, !!options.imports) }),
         aliases: target ? this.metadata.aliases(row.id) : undefined,
-        episodeName: target?.name, dated,
+        episodeName: target?.name, dated, titled,
         absolute: absolute && absolute - placeholders.filter(n => n < target!.number).length,
         ...((absolute || seasonLengths) && (JSON.parse(row.genres_json ?? '[]') as number[]).includes(16) &&
           { numbered: this.namesake(row) ? 'year' as const : 'any' as const }),
@@ -847,13 +859,15 @@ export class CatalogService {
                OR EXISTS (SELECT 1 FROM release_episode_files x WHERE x.release_id=h.value)`,
             { releaseIds: JSON.stringify([...immediate]), ...inventoryParams(query), strict: !!seasonLengths,
               dated: JSON.stringify(dated ? matches.filter(m => datedLabel(m.name)).map(m => m.releaseId) : []) });
-          const contradicted = new Set(inventory.map(f => f.releaseId));
+          // These were matched by their title, whatever the pack has under this number.
+          const byTitle = new Set(matches.filter(m => m.titled).map(m => m.releaseId));
+          const contradicted = new Set(inventory.map(f => f.releaseId).filter(id => !byTitle.has(id)));
           for (const {releaseId, name} of inventory) {
             if (name && validSpan(name) && match(query, { releaseId, name, authorized: true }, 'storage')) contradicted.delete(releaseId);
           }
           for (const releaseId of contradicted) immediate.delete(releaseId);
           // A pack that numbers its seasons differently would play another episode.
-          if (!specials && !seasonLengths) for (const releaseId of immediate) if (!packAgrees(releaseId, Number(season), target.number)) immediate.delete(releaseId);
+          if (!specials && !seasonLengths) for (const releaseId of immediate) if (!byTitle.has(releaseId) && !packAgrees(releaseId, Number(season), target.number)) immediate.delete(releaseId);
         }
         const mappedName = (name: string) => season
           ? numberedFile(name.split(/[\\/]/).at(-1)!, Number(season)) : name;
