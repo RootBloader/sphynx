@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 - **Request limits.** Extensions keep their own request limits through the SDK & count each request they send. Until now, Sphynx counted searches, so a search that sent three requests counted as one. Extensions built before this version are still counted by search.
 - **Requests per minute.** Every source that lets you choose its limit has the same field for it. A number you saved before stays.
 - **Extension forms.** A field can stay hidden until another one is filled in, such as a limit that only applies to a separate API key.
