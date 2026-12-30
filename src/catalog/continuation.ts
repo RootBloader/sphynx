@@ -1,6 +1,7 @@
 import type { PlayKey } from '../contracts.ts';
 import type { Database } from '../database/db.ts';
 import type { Row } from './tmdb.ts';
+import { isPlaceholder } from './episodeOrder.ts';
 
 // Rank actual viewing activity. A reset, or a position under the 10 seconds a
 // resume needs, affects only its own episode. A finished special cannot advance
@@ -83,7 +84,7 @@ export function successor(db: Database, c: string, profile: string, row: Row, ke
        LEFT JOIN playback_progress p ON p.connection_id=:c AND p.profile_id=:profile
          AND p.media_key=:prefix||e.season_number||':'||e.episode_number
        WHERE e.title_id=:id AND e.season_number=:season AND e.episode_number>:episode
-         AND (p.completed IS NOT 1 OR p.watched_at<:replay OR e.air_date>:today)
+         AND (p.completed IS NOT 1 OR p.watched_at<:replay OR e.air_date>:today) AND NOT ${isPlaceholder}
        ORDER BY e.episode_number LIMIT 1`,
       { ...params, c, profile, replay, prefix: 'episode:' + row.tmdb_id + ':', today },
     );

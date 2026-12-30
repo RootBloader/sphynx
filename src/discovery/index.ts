@@ -13,13 +13,13 @@ import type {
   InspectPacks,
   DiscoveryQuery,
 } from '../contracts.ts';
-import { alternateSearch, canonicalTitle, datedLabel, specialSearch } from './identity.ts';
+import { alternateSearch, canonicalTitle, datedLabel, endsInYear, specialSearch } from './identity.ts';
 import { Coalescer, TtlCache } from '../utils/coalesce.ts';
 import { PriorityRateLimiter } from '../utils/rateLimiter.ts';
 import { libraryProvider } from './providers.ts';
-import { coordinates } from '../catalog/episodeOrder.ts';
+import { coordinates, fileNumber } from '../catalog/episodeOrder.ts';
 import { packFiles } from './packFiles.ts';
-import { match, merge, packReleaseId, withoutPrefix } from './match.ts';
+import { match, merge, numberedReleases, packReleaseId, seriesNames, withoutPrefix } from './match.ts';
 
 interface Entry {
   provider: ContentSourceProvider;
@@ -209,16 +209,9 @@ export class Registry implements DiscoveryEngine {
 
   // Date-named releases are found by title. Share one bounded listing
   // between the pool probe and individual episode checks.
-  private async byDate(e: Entry, account: string, title: string, priority: DiscoveryQuery['priority'],
-                       signal: AbortSignal, refresh = false) {
-    const key = JSON.stringify([e.provider.id,account,title]);
-    const saved = this.dated.get(key);
-    if (saved && !refresh) return saved;
-    if (!e.provider.titleSearch || e.retryAt > this.now() ||
-        (priority === 'background' && (e.backgroundRetryAt > this.now() || !e.limiter.backgroundSlots()))) return;
-    return this.listings.run(key, async () => {
-      await this.slot(e, priority, signal);
-      const rows = await e.provider.titleSearch!(title,1000,signal);
+  private byDate(e: Entry, account: string, title: string, priority: DiscoveryQuery['priority'],
+                 signal: AbortSignal, refresh = false) {
+    return this.byTitle(e, [account,title], title, priority, signal, refresh, rows => {
       const groups = new Map<string,ProviderResult[]>();
       const expected = canonicalTitle(title);
       for (const row of rows) {
@@ -228,6 +221,27 @@ export class Registry implements DiscoveryEngine {
         if (group.length < 50) group.push(row);
         groups.set(label.date,group);
       }
+      return groups;
+    });
+  }
+
+  // "Show - 1071" names no season, so an index that filters by season leaves it out.
+  private async byNumber(e: Entry, q: DiscoveryQuery, signal: AbortSignal) {
+    const listing = await this.byTitle(e, [q.connectionId,q.title,q.year,q.numbered,seriesNames(q)], q.title, q.priority, signal,
+      q.refresh || q.notification, rows => numberedReleases(rows, q));
+    return listing?.get(String(q.absolute ?? fileNumber(q))) ?? [];
+  }
+
+  private async byTitle(e: Entry, id: unknown[], title: string, priority: DiscoveryQuery['priority'], signal: AbortSignal,
+                        refresh: boolean | undefined, group: (rows: ProviderResult[]) => Map<string,ProviderResult[]>) {
+    const key = JSON.stringify([e.provider.id,...id]);
+    const saved = this.dated.get(key);
+    if (saved && !refresh) return saved;
+    if (!e.provider.titleSearch || e.retryAt > this.now() ||
+        (priority === 'background' && (e.backgroundRetryAt > this.now() || !e.limiter.backgroundSlots()))) return;
+    return this.listings.run(key, async () => {
+      await this.slot(e, priority, signal);
+      const groups = group(await e.provider.titleSearch!(title,1000,signal));
       this.dated.set(key,groups,Math.min(15*60000,e.ttlMs));
       return groups;
     });
@@ -279,7 +293,7 @@ export class Registry implements DiscoveryEngine {
     const id = e.provider.id;
     const source = typeof e.revision === 'string' ? e.revision : await e.revision();
     const revision = createHash('sha256')
-      .update(JSON.stringify(q.key.startsWith('episode:') ? [q.title, q.year, source, q.seasonLengths ?? 5, q.specials, q.aliases, q.dated, q.absolute] : [q.title, q.year, source, 5, q.premiereYears]))
+      .update(JSON.stringify(q.key.startsWith('episode:') ? [q.title, q.year, source, q.seasonLengths ?? 5, q.specials, q.aliases, q.dated, q.absolute, ...q.placeholders ? [q.placeholders] : [], ...q.numbered ? [q.numbered] : []] : [q.title, q.year, source, 5, q.premiereYears]))
       .digest('hex');
     // Packs found for a regular season can hold its specials too.
     const regular = q.specials ? createHash('sha256')
@@ -376,12 +390,14 @@ export class Registry implements DiscoveryEngine {
         try {
           const lookup = allowPacks && q.seasonLengths
             ? coordinates(q).find(([s]) => s > 1) : undefined;
-          const rows = await e.provider.search({ ...q, signal, lookup });
+          // Files count broadcasts where TMDB lists placeholders, so ask for the number they carry.
+          const numbered = allowPacks && q.placeholders?.length ? { ...q, lookup: [Number(q.key.split(':')[2]), fileNumber(q)] as [number,number] } : q;
+          const rows = await e.provider.search({ ...numbered, signal, ...(lookup && { lookup }) });
           // One bounded fallback, charged to the same rate limiter. Keep both
           // sets under the canonical key and never transfer the provider key.
           if (lookup && !rows.some(r => match(q,r,id)) && room()) {
             await this.slot(e, q.priority, signal);
-            const canonical = await e.provider.search({...q,signal});
+            const canonical = await e.provider.search({...numbered,signal});
             rows.push(...canonical);
           }
           // Fallbacks are optional and charged to the same budget.
@@ -416,16 +432,23 @@ export class Registry implements DiscoveryEngine {
               } else if (!hits && q.dated) {
                 const listing = await this.byDate(e,q.connectionId,q.dated.title,q.priority,signal,q.refresh || q.notification);
                 extra = listing?.get(q.dated.date) ?? [];
-              } else if ((!hits || crowded) && room()) {
+              } else if ((!hits || crowded || movie && endsInYear(q.title,q.year)) && room()) {
                 const term = alternateSearch(q.title,q.year,movie,crowded);
                 if (term) {
                   await this.slot(e, q.priority, signal);
-                  extra = await e.provider.search({...q,title:term,signal});
+                  extra = await e.provider.search({...numbered,title:term,signal});
                 }
               }
             } catch (error) {
               if (!rows.length) throw error;
             }
+            collect(extra);
+            rows.push(...extra);
+          }
+          if (q.numbered && allowPacks && e.provider.titleSearch && !found.some(c => c.authorized && c.confidence >= 0.9)) {
+            // This is an extra chance. If it fails, the searches above still stand.
+            const extra = await this.byNumber(e,q,signal).catch(() => []);
+            q.signal?.throwIfAborted();
             collect(extra);
             rows.push(...extra);
           }

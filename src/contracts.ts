@@ -50,6 +50,13 @@ export interface DiscoveryQuery {
   dated?: { title: string; date: string };
   /** The number this episode has in a name without a season. See `plainNumber`. */
   absolute?: number;
+  /** TMDB entries in this season that no file is numbered for. See `placeholderNumbers`. */
+  placeholders?: number[];
+  /**
+   * Set when releases of this show may carry a plain number, which a search by season leaves out.
+   * 'year' when another show has the same name, so a release must also carry the year.
+   */
+  numbered?: 'any' | 'year';
   premiereYears?: number[];
   loadPremieres?: () => Promise<number[]>;
   connectionId: string; key: PlayKey; title: string; year: number|null;

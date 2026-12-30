@@ -38,6 +38,24 @@ test('Continue Watching offers the next aired episode, playable or not', async t
   assert.deepEqual(upNext(['episode:900:1:15']), ['episode:900:1:15']);
 });
 
+test('Continue Watching passes over an entry TMDB marks as a duplicate', async t => {
+  const { db, ctx } = await testApp(t);
+  const { connectionId: c } = signIn(ctx);
+  db.run(`INSERT INTO titles(id,tmdb_id,media_type,title) VALUES(1,900,'tv','Show')`);
+  db.run(`INSERT INTO seasons(id,title_id,season_number,episode_count) VALUES(1,1,1,4)`);
+  for (const [n, name, aired] of [[1, 'Arrival', -9], [2, 'duplicate', -9], [3, 'Harvest', -8], [4, 'Duplicate', -7]] as const)
+    db.run(`INSERT INTO episodes(title_id,season_id,season_number,episode_number,name,air_date) VALUES(1,1,1,:n,:name,:aired)`, { n, name, aired: date(aired) });
+  const upNext = (n: number, at: number) => {
+    db.run(`INSERT INTO playback_progress(connection_id,media_key,position_seconds,completed,watched_at,updated_at)
+      VALUES(:c,:key,1200,1,:at,:at)`, { c, key: 'episode:900:1:' + n, at });
+    return shelves(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default', { plays: new Set(), ultra: new Set() })
+      .collections.find(s => s.name === 'Continue Watching')?.targets?.map(t => t.playKey);
+  };
+  assert.deepEqual(upNext(1, now - 1000), ['episode:900:1:3']);
+  // An episode with its own air date is real, whatever it's called.
+  assert.deepEqual(upNext(3, now - 900), ['episode:900:1:4']);
+});
+
 test('Continue Watching follows a replay in episode order', async t => {
   const { db, ctx } = await testApp(t);
   const { connectionId: c } = signIn(ctx);

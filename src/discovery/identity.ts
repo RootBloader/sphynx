@@ -56,9 +56,15 @@ export function seriesAliases(title:string, countries:string[], alternatives:str
   return [...aliases].slice(0,24);
 }
 
+/** Whether an index could read the end of a title, such as "Harbor 2049", as the wrong release year. */
+export function endsInYear(title: string, year: number|null) {
+  const number = /\b(?:19|20)\d\d$/.exec(title)?.[0];
+  return !!number && !!year && Number(number) !== year;
+}
+
 // These are search terms only. Matching always uses the original title.
 export function alternateSearch(title:string, year:number|null, movie:boolean, crowded:boolean) {
-  if (crowded && movie && year) return title + ' ' + year;
+  if (movie && year && (crowded || endsInYear(title,year))) return title + ' ' + year;
   const shorter = title.replace(/\s+\d+\.\d+$/, '').split(/, /)[0]!;
   if (shorter !== title && shorter.length >= 5) return shorter;
   const plain = title.normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu,'$1')

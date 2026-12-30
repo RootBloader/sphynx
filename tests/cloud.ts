@@ -1,6 +1,6 @@
 import {
   ExtensionError,
-  type AcquisitionStatus, type Context, type DiscoveredRelease, type DiscoveryQuery, type ExtensionDefinition, type Integration, type StorageItem,
+  type AcquisitionStatus, type Context, type DiscoveredRelease, type DiscoveryQuery, type ExtensionDefinition, type Integration, type ReleaseFile, type StorageItem,
 } from '#sdk';
 import type { Manifest } from '../sdk/src/manifest.ts';
 
@@ -64,7 +64,7 @@ export interface CloudAccount { id: number; items: StorageItem[] }
 export class FakeCloud {
   readonly accounts = new Map<string, CloudAccount>();
   /** Releases that can be added and played at once. */
-  readonly ready = new Map<string, { name: string; size: number }>();
+  readonly ready = new Map<string, { name: string; size: number; files?: ReleaseFile[] }>();
   /** Every method that was called, in order. */
   readonly calls: string[] = [];
   /** Releases added to an account, in order. */
@@ -108,7 +108,7 @@ export class FakeCloud {
       add: { ...shared, acquisition: {
         check: (ctx, ids) => {
           open(ctx, 'check');
-          return ids.flatMap(releaseId => { const hit = this.ready.get(releaseId); return hit ? [{ releaseId, name: hit.name }] : []; });
+          return ids.flatMap(releaseId => { const hit = this.ready.get(releaseId); return hit ? [{ releaseId, name: hit.name, files: hit.files }] : []; });
         },
         add: (ctx, { releaseId, mode }) => {
           open(ctx, 'add');

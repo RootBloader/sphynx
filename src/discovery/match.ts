@@ -1,4 +1,4 @@
-import { absoluteLabel, coordinates, matchesEpisode } from '../catalog/episodeOrder.ts';
+import { absoluteLabel, coordinates, fileNumber, matchesEpisode } from '../catalog/episodeOrder.ts';
 import type { Candidate, DiscoveryQuery, ProviderResult } from '../contracts.ts';
 import { episodeMarker, isPackLabel, isSampleFile, isSupplement, nonVideoName, parseNameHints, releaseText, unsafeMediaLabel } from '../media/fileInfo.ts';
 import { findSpecial } from '../catalog/specials.ts';
@@ -52,7 +52,7 @@ export function match(q: DiscoveryQuery, r: ProviderResult, provider: string): C
   const hints = parseNameHints(name);
   if (provider !== 'library' && r.libraryFileId == null && q.includeUnknownSources === false &&
       q.key.startsWith('movie:') && !hints.source) return null;
-  const [, , season, episode] = q.key.split(':');
+  const [, , season] = q.key.split(':');
   if (q.specials) return isSpecial(q, r) ? candidate(q, r, releaseId, name, hints, provider, r.key ? 1 : 0.96) : null;
   const label = provider === 'library' && r.libraryFileId != null && !season ? r.libraryLabel ?? name : name;
   const tail = season == null ? afterMovieTitle(q, label) : undefined;
@@ -68,8 +68,9 @@ export function match(q: DiscoveryQuery, r: ProviderResult, provider: string): C
     if ((tail == null ? hints : parseNameHints(tail)).season != null) return null;
   } else if (hints.season != null) {
     // Without chapter boundaries a combined file is playable only at its first episode.
-    if (!q.seasonLengths && (hints.season !== +season || hints.episodes[0] !== Number(episode) ||
-        hints.episodes.some((n, i) => n !== Number(episode) + i))) return null;
+    const wanted = fileNumber(q);
+    if (!q.seasonLengths && (hints.season !== +season || hints.episodes[0] !== wanted ||
+        hints.episodes.some((n, i) => n !== wanted + i))) return null;
   } else if (!absolute && !dated && !r.key) return null;
 
   const marker = season == null ? null : episodeMarker(name);
@@ -94,6 +95,21 @@ export function match(q: DiscoveryQuery, r: ProviderResult, provider: string): C
   }
   const confidence = r.key ? 1 : season != null || (year && q.year) ? 0.96 : 0.8;
   return candidate(q, r, releaseId, name, hints, provider, confidence);
+}
+
+/** Releases such as "Show - 1071", grouped by that number. */
+export function numberedReleases(rows: ProviderResult[], q: DiscoveryQuery) {
+  const names = seriesNames(q);
+  const groups = new Map<string, ProviderResult[]>();
+  for (const row of rows) {
+    const label = absoluteLabel(row.name);
+    if (!label || !names.includes(canonicalTitle(withoutPrefix(label.name ?? label.title, null, true))) ||
+        (label.year ? !!q.year && label.year !== q.year : q.numbered === 'year')) continue;
+    const key = String(label.episode), group = groups.get(key) ?? [];
+    if (group.length < 50) group.push(row);
+    groups.set(key, group);
+  }
+  return groups;
 }
 
 // The release must name this show and, in whichever way it labels specials, this special.

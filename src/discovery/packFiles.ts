@@ -44,11 +44,16 @@ export function packFiles(db: Database, q: DiscoveryQuery, provider: string, rev
   return merge(found);
 }
 
+// Placeholders belong to one season's numbering.
+const sameSeason = (q: DiscoveryQuery, key: string) => key.split(':')[2] === q.key.split(':')[2] ? q.placeholders : undefined;
+
 // A cached pack can contradict a long-lived miss before the viewer ever opens the
 // show. Retire only the misses backed by exact files. Normal discovery still owns
 // provider authorization, release lifetimes, availability and playback.
 export function invalidatePackMisses(
   db: Database, q: DiscoveryQuery, titleId: number, verified: Set<string>, now: number,
+  /** Whether the pack would be accepted for this regular episode when it's checked again. */
+  agrees: (releaseId: string, name: string, season: number, episode: number) => boolean = () => true,
 ) {
   if (!verified.size || !q.key.startsWith('episode:')) return;
   const params = { c: q.connectionId, titleId, key: q.key, now };
@@ -60,7 +65,7 @@ export function invalidatePackMisses(
   const specials = misses.some(m => m.play_key.split(':')[2] === '0') ? specialsFor(db, titleId) : undefined;
   const last = specials ? JSON.stringify(specials.last) : null;
   const targets = misses.flatMap(({play_key}) =>
-    coordinates({...q,key:play_key,dated:undefined,absolute:undefined}).map(([season,episode]) => ({key:play_key,season,episode})));
+    coordinates({...q,key:play_key,dated:undefined,absolute:undefined,placeholders:sameSeason(q,play_key)}).map(([season,episode]) => ({key:play_key,season,episode})));
   const files = db.all<{ key: DiscoveryQuery['key']; releaseId: string; name: string; bytes: number | null }>(
     `SELECT json_extract(j.value,'$.key') AS key,f.release_id AS releaseId,f.name,f.bytes
        FROM json_each(:misses) j CROSS JOIN json_each(:releaseIds) h
@@ -73,8 +78,10 @@ export function invalidatePackMisses(
   const reset = new Set<string>();
   for (const { key, releaseId, name, bytes } of files) {
     if (reset.has(key)) continue;
-    const sibling = { ...q, key, specials: key.split(':')[2] === '0' ? specials : undefined, dated: undefined, absolute: undefined, episodeName: undefined, seasonLengths: key.split(':')[2] === '1' ? q.seasonLengths : undefined };
-    if (match(sibling, {releaseId, name, sizeBytes:bytes ?? undefined, authorized:true}, 'storage')) reset.add(key);
+    const sibling = { ...q, key, specials: key.split(':')[2] === '0' ? specials : undefined, dated: undefined, absolute: undefined, episodeName: undefined, placeholders: sameSeason(q, key), seasonLengths: key.split(':')[2] === '1' ? q.seasonLengths : undefined };
+    if (!match(sibling, {releaseId, name, sizeBytes:bytes ?? undefined, authorized:true}, 'storage')) continue;
+    const [, , season, episode] = key.split(':');
+    if (season === '0' || sibling.seasonLengths || agrees(releaseId, name, Number(season), Number(episode))) reset.add(key);
   }
   if (reset.size) db.run(
     `DELETE FROM play_checks WHERE connection_id=:c AND title_id=:titleId AND state='unavailable'

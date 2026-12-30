@@ -1,7 +1,7 @@
 import { releaseHeight } from '../media/releaseQuality.ts';
 import { filterResults, orderSources } from '../extensions/hooks.ts';
 import { knownEpisodes, packLayout, placeEpisodes, reorderedSeasons } from './episodePlacement.ts';
-import { episodeOrder, plainNumber, inventoryMatch, inventoryParams, episodeTitles, matchesEpisode } from './episodeOrder.ts';
+import { broadcastLengths, broadcastNumber, episodeOrder, listedNumber, plainNumber, inventoryMatch, inventoryParams, episodeTitles, matchesEpisode, placeholderNumbers } from './episodeOrder.ts';
 import { specialNumber, specialsFor } from './specials.ts';
 import type { CheckAvailability } from './availabilityBatch.ts';
 import { canonicalTitle, dailyTitle, datedLabel } from '../discovery/identity.ts';
@@ -573,8 +573,16 @@ export class CatalogService {
     });
   }
 
+  /** Whether another known animated show has this name, apart from spaces and punctuation. */
+  private namesake(row: Row) {
+    const letters = (title: string) => canonicalTitle(title).replaceAll(' ', '');
+    const names = new Set([row.title, ...this.metadata.aliases(row.id)].map(letters));
+    return this.ctx.db.all<{ title: string }>("SELECT title FROM titles WHERE media_type='tv' AND id<>:id AND genres_json LIKE '%16%'", { id: row.id })
+      .some(other => names.has(letters(other.title)));
+  }
+
   /** Whether a season pack's own season sizes allow its S02E01 to be TMDB's S02E01. */
-  private packAgrees(row: Row, releaseId: string, season: number, number: number, listed: ReturnType<typeof knownEpisodes>) {
+  private packNumbers(row: Row, releaseId: string, listed: ReturnType<typeof knownEpisodes>): (season: number, number: number) => boolean {
     const files = this.ctx.db.all<{ season: number; episode: number; name: string }>(
       'SELECT season,episode,name FROM release_episode_files WHERE release_id=:releaseId AND season>0', { releaseId });
     const names = [row.title, ...this.metadata.aliases(row.id)].map(canonicalTitle);
@@ -586,12 +594,15 @@ export class CatalogService {
     for (const f of own) pack.set(f.season, (pack.get(f.season) ?? new Set()).add(f.episode));
     for (const f of own) for (const n of episodeMarker(f.name)!.episodes) pack.get(f.season)!.add(n);
     const layout = packLayout(pack, this.metadata.seasons(row), reorderedSeasons(own.map(f => f.name), listed));
-    if (!layout) return true;
+    if (!layout) return () => true;
     // A file whose title names this episode is safe whatever its neighbours do.
-    return own.filter(f => f.season === season && f.episode === number).some(f => {
-      const [place] = placeEpisodes(f.name, season, [number], listed, layout) ?? [];
-      return place?.season === season && place.number === number;
-    });
+    return (season, number) => {
+      const claimed = broadcastNumber(placeholderNumbers(listed.filter(e => e.season === season)), number);
+      return own.filter(f => f.season === season && f.episode === claimed).some(f => {
+        const [place] = placeEpisodes(f.name, season, [f.episode], listed, layout) ?? [];
+        return place?.season === season && place.number === number;
+      });
+    };
   }
 
   private readonly downloadChecks = new Set<string>();
@@ -681,9 +692,11 @@ export class CatalogService {
       // Without verified boundaries this episode may be filed under a later season.
       // A scheduled check waits for them instead of recording a miss.
       if (split === null && job) return { availability: 'temporary_error', sources: [], unplaced: true };
-      const seasonLengths = split ?? undefined;
       const seasonRows = season ? await this.metadata.episodes(row, Number(season), signal) : [];
-      const order = {key,seasonLengths,episodeTitles:seasonLengths ? episodeTitles(seasonRows) : undefined};
+      const placeholders = season && season !== '0' ? placeholderNumbers(seasonRows) : [];
+      const seasonLengths = split ? broadcastLengths(split, placeholders) : undefined;
+      const order = {key,seasonLengths,episodeTitles:seasonLengths ? episodeTitles(seasonRows) : undefined,
+        ...(placeholders.length && { placeholders })};
       const target = seasonRows.find(e => e.number === Number(episode));
       if (season && !target) throw notFound('This episode');
       const today = new Date(this.now()).toISOString().slice(0, 10);
@@ -691,6 +704,12 @@ export class CatalogService {
       const specials = season === '0' ? specialsFor(this.ctx.db, row.id) : undefined;
       const names = specials ? [row.title, ...this.metadata.aliases(row.id)] : [];
       const listed = target && !specials ? knownEpisodes(this.ctx.db, row.id) : [];
+      const packs = new Map<string, ReturnType<CatalogService['packNumbers']>>();
+      const packAgrees = (releaseId: string, season: number, number: number) => {
+        let agrees = packs.get(releaseId);
+        if (!agrees) packs.set(releaseId, agrees = this.packNumbers(row, releaseId, listed));
+        return agrees(season, number);
+      };
       const validSpan = (name: string) => {
         if (!target) return true;
         if (specials) return specialNumber(specials, names, name) === target.number;
@@ -701,8 +720,8 @@ export class CatalogService {
         const [place] = placeEpisodes(name, marker.season, marker.episodes, listed) ?? [];
         if (marker.episodes.length && (place?.season !== Number(season) || place.number !== target.number)) return false;
         return marker.season === Number(season) && marker.episodes.length > 0 &&
-          marker.episodes.every((n, i) => n === target.number + i &&
-            (i === 0 || seasonRows.some(e => e.number === n && (!e.airDate || e.airDate <= today))));
+          marker.episodes.every((n, i) => n === broadcastNumber(placeholders, target.number)! + i &&
+            (i === 0 || seasonRows.some(e => e.number === listedNumber(placeholders, n) && (!e.airDate || e.airDate <= today))));
       };
       if (date && date > today && !this.hasPlayable(c, key))
         return { availability: 'upcoming', sources: [] };
@@ -719,6 +738,15 @@ export class CatalogService {
          AND (season_number<>:season OR episode_number<>:episode)`,
         {id:row.id,date:target.airDate,season:Number(season),episode:target.number})
         ? { title:daily, date:target.airDate } : undefined;
+      // A placeholder has no file of its own, so there is nothing to look for.
+      if (target && placeholders.includes(target.number)) {
+        if (register) throw new ApiError('RELEASE_UNAVAILABLE');
+        const result: Result = { availability: 'unavailable', sources: [] };
+        if (current()) this.record(c, row, key, result, [], policy);
+        return result;
+      }
+      const absolute = target && !specials && !seasonLengths
+        ? plainNumber(this.metadata.seasons(row), Number(season), target.number, seasonRows[0]?.number) : undefined;
       let updatedMovie: Row | undefined;
       let unanswered = false;
       const imports = this.ctx.storage.imports;
@@ -726,8 +754,9 @@ export class CatalogService {
         ...(imports && { acceptsRelease: (id: string) => imports.eligible(id, !!options.imports) }),
         aliases: target ? this.metadata.aliases(row.id) : undefined,
         episodeName: target?.name, dated,
-        absolute: target && !specials && !seasonLengths
-          ? plainNumber(this.metadata.seasons(row), Number(season), target.number, seasonRows[0]?.number) : undefined,
+        absolute: absolute && absolute - placeholders.filter(n => n < target!.number).length,
+        ...((absolute || seasonLengths) && (JSON.parse(row.genres_json ?? '[]') as number[]).includes(16) &&
+          { numbered: this.namesake(row) ? 'year' as const : 'any' as const }),
         premiereYears: !season ? premiereYears(row) : undefined,
         loadPremieres: !season && settings.token && !libraryOnly ? async () => {
           updatedMovie = await this.metadata.title(key,true,signal).catch(() => undefined);
@@ -802,7 +831,15 @@ export class CatalogService {
         // When storage supplies an episode inventory, require the same file
         // evidence for direct hits as for packs, including before registration.
         if (target && immediate.size) {
-          invalidatePackMisses(this.ctx.db, query, row.id, immediate, this.now());
+          // Only retire a miss this pack would answer. Otherwise two episodes whose numbers the
+          // pack disputes keep clearing each other's miss, and both are checked again every pass.
+          invalidatePackMisses(this.ctx.db, query, row.id, immediate, this.now(), (releaseId, name, s, n) => {
+            if (!listed.length) return true;
+            const marker = episodeMarker(name);
+            if (!marker?.episodes.length) return true;
+            const [place] = placeEpisodes(name, marker.season, marker.episodes, listed) ?? [];
+            return place?.season === s && place.number === n && packAgrees(releaseId, s, n);
+          });
           const inventory = this.ctx.db.all<{releaseId: string; name: string | null}>(
             `SELECT DISTINCT h.value releaseId, f.name FROM json_each(:releaseIds) h
              LEFT JOIN release_episode_files f ON f.release_id=h.value AND ${inventoryMatch}
@@ -816,7 +853,7 @@ export class CatalogService {
           }
           for (const releaseId of contradicted) immediate.delete(releaseId);
           // A pack that numbers its seasons differently would play another episode.
-          if (!specials && !seasonLengths) for (const releaseId of immediate) if (!this.packAgrees(row, releaseId, Number(season), target.number, listed)) immediate.delete(releaseId);
+          if (!specials && !seasonLengths) for (const releaseId of immediate) if (!packAgrees(releaseId, Number(season), target.number)) immediate.delete(releaseId);
         }
         const mappedName = (name: string) => season
           ? numberedFile(name.split(/[\\/]/).at(-1)!, Number(season)) : name;

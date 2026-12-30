@@ -1,5 +1,5 @@
 import { ApiError } from '../api/errors.ts';
-import { absoluteNumber, absoluteLabel, episodeTitles, matchesEpisode, plainNumber } from './episodeOrder.ts';
+import { absoluteNumber, absoluteLabel, broadcastLengths, episodeTitles, listedNumber, matchesEpisode, placeholderNumbers, plainNumber } from './episodeOrder.ts';
 import { identifyFile } from '../extensions/hooks.ts';
 import { schedule } from '../config/schedule.ts';
 import type { AppContext } from '../app.ts';
@@ -502,11 +502,12 @@ async function resolve(
   if (hint.episode === 0) return special();
   const lengths = hint.season !== 0 ? await ctx.metadata.seasonLengths(series,signal) : undefined;
   if (lengths) {
-    const n = absoluteNumber(lengths,hint.season === -1 ? 1 : hint.season!,hint.episode!);
+    const episodes = await ctx.metadata.episodes(series,1,signal,refresh);
+    const placeholders = placeholderNumbers(episodes), seasonLengths = broadcastLengths(lengths,placeholders);
+    const n = absoluteNumber(seasonLengths,hint.season === -1 ? 1 : hint.season!,hint.episode!);
     if (!n) return null;
-    const key: PlayKey = `episode:${series.tmdb_id}:1:${n}`;
-    const titles = episodeTitles(await ctx.metadata.episodes(series,1,signal,refresh));
-    if (!matchesEpisode({key,seasonLengths:lengths,episodeTitles:titles}, name)) return null;
+    const key: PlayKey = `episode:${series.tmdb_id}:1:${listedNumber(placeholders,n)}`;
+    if (!matchesEpisode({key,seasonLengths,episodeTitles:episodeTitles(episodes),placeholders}, name)) return null;
     return { row:series, key, split:true };
   }
   const seasons = ctx.metadata.seasons(series);
@@ -516,9 +517,10 @@ async function resolve(
       const total = seasons.filter(s => s.number > 0 && s.number <= number).reduce((sum, s) => sum + s.episodeCount, 0);
       if (hint.episode! > total) continue;
       const episodes = await ctx.metadata.episodes(series, number, signal, refresh);
-      const episode = episodes.find(e => e.number === hint.episode);
-      return episode && (!episode.airDate || episode.airDate <= today) && plainNumber(seasons, number, hint.episode!, episodes[0]?.number) === hint.episode
-        ? { row: series, key: `episode:${series.tmdb_id}:${number}:${hint.episode!}`, split: true } : null;
+      const listed = listedNumber(placeholderNumbers(episodes), hint.episode!);
+      const episode = episodes.find(e => e.number === listed);
+      return episode && (!episode.airDate || episode.airDate <= today) && plainNumber(seasons, number, listed, episodes[0]?.number) === listed
+        ? { row: series, key: `episode:${series.tmdb_id}:${number}:${listed}`, split: true } : null;
     }
     return null;
   }

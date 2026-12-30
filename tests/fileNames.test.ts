@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { packLayout, placeEpisodes, reorderedSeasons, type EpisodeName } from '../src/catalog/episodePlacement.ts';
-import { absoluteLabel, matchesEpisode, plainNumber } from '../src/catalog/episodeOrder.ts';
+import { absoluteLabel, broadcastLengths, coordinates, episodeOrder, episodeTitles, listedNumber, matchesEpisode, placeholderNumbers, plainNumber, verifiedLengths } from '../src/catalog/episodeOrder.ts';
+import { alternateSearch } from '../src/discovery/identity.ts';
+import { numberedReleases } from '../src/discovery/match.ts';
 import { pickReleases } from '../src/discovery/labels.ts';
 import { libraryHint } from '../src/catalog/libraryMetadata.ts';
 import { titleVariants } from '../src/catalog/titleVariants.ts';
@@ -45,9 +47,13 @@ test('a number without a season is only read when nothing else explains it', () 
     ['[Sample-Subs] Kaze Monogatari - 11 [480p][Multiple Subtitle][ABC4D3E2].mkv', 'Kaze Monogatari', 11],
     ['[SampleSubs] NEBULA - 05 (1080p) [1950E0AB].mkv', 'NEBULA', 5],
     ['Long.Voyage.E1130.VOSTFR.1080p.mkv', 'Long Voyage', 1130],
+    // Some indexes replace every dot with a space.
+    ['[SampleSubs] Long Voyage - 1072 (1080p) [12A34BC5] mkv', 'Long Voyage', 1072],
+    ['Long Voyage - 1073 mp4', 'Long Voyage', 1073],
   ] as const) assert.deepEqual(absoluteLabel(name), { title, episode }, name);
   for (const name of ['Star Wars Episode 4 1977 1080p.mkv', 'Comet - 13 (1995).mkv', 'Show - 12.5.mkv', 'Show - 01-12 [1080p]',
-    'Show E01-E08.mkv', 'Show Episode 5 Part 2.mkv', 'Show OVA - 02.mkv', 'Night Train - 2049.mkv'])
+    'Show E01-E08.mkv', 'Show Episode 5 Part 2.mkv', 'Show OVA - 02.mkv', 'Night Train - 2049.mkv',
+    'Show - 12 5 mkv', 'Harbor (2003) BrRip 1080p Dual Audio - 1046 mkv'])
     assert.equal(absoluteLabel(name), undefined, name);
   const seasons = (...counts: number[]): Season[] => counts.map((episodeCount, i) => ({ number: i + 1, episodeCount } as Season));
   assert.equal(plainNumber(seasons(28), 1, 5, 1), 5);
@@ -130,4 +136,56 @@ test('a number inside an episode title is not a second episode number', () => {
   assert.ok(matchesEpisode(query, '[SampleSubs] Juniper Kitchen S2 - 15 (1080p).mkv'));
   assert.ok(!matchesEpisode(query, 'Juniper Kitchen - S02E15 - Ripples (3) - 2160p.mkv'));
   assert.ok(!matchesEpisode(query, 'Juniper Kitchen - S02E15 (14) - 2160p.mkv'));
+});
+
+test('audio channels are not a half episode', () => {
+  const query = { key: 'episode:9001:1:39' as const, seasonLengths: [24, 23, 12] };
+  for (const tags of ['1080p WEB-DL DDP5.1 H.264', '1080p WEB-DL AAC2.0 H.264', '1080p.DUAL.DDP2.0.x265', 'DTS-HD.MA.5.1', 'EAC3.2.0', 'TrueHD.7.1.4', 'Opus 2.0', 'DD+5.1'])
+    assert.ok(matchesEpisode(query, `Juniper Kitchen S02E15 ${tags}.mkv`), tags);
+  for (const name of ['S02E15.5 1080p DDP5.1', 'S02E15 v1.5 1080p', 'S02E15 Reboot 2.0 1080p', 'S02E15 OVA AAC2.0'])
+    assert.ok(!matchesEpisode(query, `Juniper Kitchen ${name}.mkv`), name);
+});
+
+test("words from an episode's own title are not a second claim", () => {
+  const titles = episodeTitles([{ number: 38, name: 'The Long Night - A Lost Key' }, { number: 39, name: 'Farewell Special - Shine!' }]);
+  const query = { key: 'episode:9001:1:39' as const, seasonLengths: [24, 23, 12], episodeTitles: titles };
+  for (const title of ['Goodbye Special! Shine', 'The Part-Time Job'])
+    assert.ok(matchesEpisode(query, `Juniper Kitchen - 2x15 - ${title}.mkv`), title);
+  for (const title of ['Special 2', 'Harvest OVA', 'Harvest Part 2', 'The Long Night and a Lost Key'])
+    assert.ok(!matchesEpisode(query, `Juniper Kitchen - 2x15 - ${title}.mkv`), title);
+  assert.ok(!matchesEpisode({ ...query, episodeTitles: episodeTitles([{ number: 39, name: 'Farewell' }]) }, 'Juniper Kitchen - 2x15 - Goodbye Special.mkv'));
+});
+
+test('entries TMDB marks as duplicates do not shift the numbers of real files', () => {
+  const day = (n: number) => `1981-10-${10 + n}`;
+  const rows = ['Arrival', 'duplicate', 'Harvest', 'Duplicate ', 'The Ferry', 'Winter']
+    .map((name, i) => ({ season: 1, number: i + 1, name, airDate: day(i < 4 ? i >> 1 : i) }));
+  assert.deepEqual(placeholderNumbers(rows), [2, 4]);
+  // An episode really called that has its own date.
+  assert.deepEqual(placeholderNumbers(rows.map(r => ({ ...r, airDate: day(r.number) }))), []);
+  assert.deepEqual([1, 2, 3, 4].map(n => listedNumber([2, 4], n)), [1, 3, 5, 6]);
+  // Autoplay goes on to the next real episode.
+  assert.deepEqual([...episodeOrder(rows, 1, []).values()], [{ episode: 3 }, { episode: 3 }, { episode: 5 }, { episode: 5 }, { episode: 6 }, {}]);
+  const place = (name: string, n: number) => placeEpisodes(name, 1, [n], rows)?.map(p => p.number);
+  assert.deepEqual([place('Lantern Town S01E04.mkv', 4), place('Lantern Town S01E02 Harvest.mkv', 2), place('Lantern Town S01E02 Winter.mkv', 2)], [[6], [3], [6]]);
+  // A split keeps TMDB's own numbers, and files count without the duplicates in each season.
+  const entry = (n: number, order: number) => ({ order, id: 100 + n, season_number: 1, episode_number: n });
+  const split = (...parts: number[][]) => [{ id: 'a', type: 1, groups: parts.map((numbers, order) => ({ order, episodes: numbers.map(entry) })) }];
+  const ids = rows.map(r => 100 + r.number);
+  assert.deepEqual(verifiedLengths(ids, split([], [1, 2, 3, 4], [5, 6])), [4, 2]);
+  assert.equal(verifiedLengths(ids, split([], [1, 3], [5, 6])), undefined);
+  const query = { key: 'episode:91:1:6' as const, seasonLengths: broadcastLengths([4, 2], [2, 4]), placeholders: [2, 4] };
+  assert.deepEqual([query.seasonLengths, coordinates(query)], [[2, 2], [[1, 4], [-1, 4], [2, 2], [2, 4]]]);
+  assert.ok(matchesEpisode(query, 'Lantern Town S02E02.mkv') && !matchesEpisode(query, 'Lantern Town S01E06.mkv'));
+});
+
+test('a search says which film or show it means when the name alone does not', () => {
+  assert.equal(alternateSearch('Harbor 2049', 2017, true, false), 'Harbor 2049 2017');
+  assert.equal(alternateSearch('Harbor 2017', 2017, true, false), undefined);
+  assert.equal(alternateSearch('Harbor', 2017, true, false), undefined);
+  const rows = ['[SampleSubs] Long Voyage - 05 (1080p) mkv', 'Long Voyage (1999) - 05 [1080p].mkv', 'Long Voyage (2024) - 05 [1080p].mkv', 'Long Voyage Home - 05.mkv']
+    .map((name, i) => ({ releaseId: String(i), name, authorized: true }));
+  const found = (numbered: 'any' | 'year') => numberedReleases(rows, { connectionId: 'c', key: 'episode:9:1:5', title: 'Long Voyage', year: 1999, priority: 'background', numbered })
+    .get('5')?.map(r => r.releaseId);
+  assert.deepEqual([found('any'), found('year')], [['0', '1'], ['1']]);
 });

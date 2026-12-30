@@ -1,14 +1,26 @@
 import type { Season } from '../contracts.ts';
 import type { Database } from '../database/db.ts';
 import { episodeMarker } from '../media/fileInfo.ts';
+import { listedNumber, placeholderNumbers } from './episodeOrder.ts';
 import { technical, words } from './specials.ts';
 
-export interface EpisodeName { season: number; number: number; name: string }
+export interface EpisodeName { season: number; number: number; name: string; airDate?: string | null }
 export interface Place { season: number; number: number }
 
 export function knownEpisodes(db: Database, titleId: number): EpisodeName[] {
-  return db.all<EpisodeName>(`SELECT season_number season,episode_number number,coalesce(name,'') name FROM episodes
+  return db.all<EpisodeName>(`SELECT season_number season,episode_number number,coalesce(name,'') name,air_date airDate FROM episodes
     WHERE title_id=:id AND season_number>0 ORDER BY season_number,episode_number`, { id: titleId });
+}
+
+const skipped = new WeakMap<readonly EpisodeName[], Map<number, number[]>>();
+/** The TMDB number a file's own number stands for. */
+function listed(episodes: readonly EpisodeName[], { season, number }: Place): Place {
+  let seasons = skipped.get(episodes);
+  if (!seasons) {
+    skipped.set(episodes, seasons = new Map());
+    for (const [season, rows] of Map.groupBy(episodes, e => e.season)) seasons.set(season, placeholderNumbers(rows));
+  }
+  return { season, number: listedNumber(seasons.get(season) ?? [], number) };
 }
 
 // These say nothing about which episode it is, or also occur as release tags.
@@ -116,10 +128,10 @@ export function packLayout(pack: ReadonlyMap<number, ReadonlySet<number>>, liste
  * title outranks the number, because releases often follow another order than TMDB.
  */
 export function placeEpisodes(name: string, season: number, numbers: readonly number[], episodes: readonly EpisodeName[], layout?: Layout): Place[] | null {
-  const claimed = numbers.map(number => ({ season, number }));
+  const claimed = numbers.map(number => listed(episodes, { season, number }));
   const titled = placesByTitle(name, episodes);
   if (titled) {
-    const own = titled.find(([first]) => first!.season === season && first!.number === numbers[0]);
+    const own = titled.find(([first]) => first!.season === season && first!.number === claimed[0]?.number);
     if (own) return own.length > numbers.length ? own : claimed;
     // The same title twice in one show proves neither.
     return titled.length === 1 ? titled[0]! : null;
@@ -127,7 +139,7 @@ export function placeEpisodes(name: string, season: number, numbers: readonly nu
   if (!layout) return claimed;
   const places = numbers.map(number => layout(season, number));
   const [first] = places;
-  return first && places.every((p, i) => p?.season === first.season && p.number === first.number + i) ? places as Place[] : null;
+  return first && places.every((p, i) => p?.season === first.season && p.number === first.number + i) ? places.map(p => listed(episodes, p!)) : null;
 }
 
 /** Seasons of a pack in which titles contradict the numbers more often than they confirm them. */
@@ -138,7 +150,8 @@ export function reorderedSeasons(names: readonly string[], episodes: readonly Ep
     if (!titled) continue;
     const season = score.get(marker.season) ?? { moved: 0, kept: 0 };
     score.set(marker.season, season);
-    if (titled.some(([first]) => first!.season === marker.season && first!.number === marker.episodes[0])) season.kept++;
+    const own = listed(episodes, { season: marker.season, number: marker.episodes[0]! });
+    if (titled.some(([first]) => first!.season === own.season && first!.number === own.number)) season.kept++;
     else season.moved++;
   }
   return new Set([...score].filter(([, s]) => s.moved > 1 && s.moved > s.kept).map(([season]) => season));

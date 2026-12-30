@@ -4,6 +4,12 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Episode files.** Names that carry an audio layout, such as `DDP5.1` or `AAC2.0`, are matched in shows whose seasons are numbered differently on TMDB. They were read as half episodes & refused.
+- **Episode search.** An anime episode that files number without a season, such as `Show - 1225`, is also looked for in the show's full list of releases.
+- **Double broadcasts.** Entries that TMDB lists as `duplicate` no longer shift every later episode onto the wrong file. They show as unavailable. Autoplay & Continue Watching pass over them.
+- **Movie search.** A movie whose title ends in a year, such as Blade Runner 2049, is also searched with its release year.
+- **Rechecks.** Two missing episodes in the same pack no longer cause each other to be checked again every 30 seconds.
+
 ## [0.4.2] - 2026-12-28
 
 - **Continue Watching.** After you rewatch an episode, the next one in order comes up, even if you've already seen it. A show also stays there when you rewatch it after finishing or removing it, or when you leave an episode in its first 10 seconds.

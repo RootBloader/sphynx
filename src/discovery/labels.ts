@@ -1,6 +1,7 @@
 import type { DiscoveredRelease } from '#sdk';
 import type { DiscoveryQuery, PlayKey, ProviderResult } from '../contracts.ts';
 import { explicitResolution, parseNameHints, releaseText, unsafeMediaLabel } from '../media/fileInfo.ts';
+import { fileNumber } from '../catalog/episodeOrder.ts';
 import { match, packReleaseId, validReleaseId } from './match.ts';
 
 const MAX_LABEL = 2048;
@@ -38,7 +39,7 @@ export function normalizeRelease(release: DiscoveredRelease, q: DiscoveryQuery, 
   const [, , season] = q.key.split(':');
   const suffix = season && q.dated && technical.season == null ? q.dated.date : season ? 'S' + season.padStart(2, '0') +
     // The original name is dropped here, so keep the number it was matched to.
-    (q.seasonLengths || q.specials ? [Number(q.key.split(':')[3])] : technical.episodes).map(n => 'E' + String(n).padStart(2, '0')).join('') : q.year;
+    (q.seasonLengths || q.specials ? [fileNumber(q)] : technical.episodes).map(n => 'E' + String(n).padStart(2, '0')).join('') : q.year;
   const clean = [
     q.title,
     suffix,

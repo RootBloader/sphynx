@@ -1,7 +1,7 @@
 import { seriesAliases } from '../discovery/identity.ts';
 import { MetadataQueue, busy } from './metadataQueue.ts';
 import { releaseWindows, type RegionalDates } from './homeRelease.ts';
-import { verifiedLengths, type EpisodeGroup } from './episodeOrder.ts';
+import { placeholderNumbers, verifiedLengths, type EpisodeGroup } from './episodeOrder.ts';
 import { schedule } from '../config/schedule.ts';
 import { ApiError, notFound } from '../api/errors.ts';
 import { httpRequest, HttpError, NetworkError } from '../utils/http.ts';
@@ -985,7 +985,10 @@ export class Metadata {
       try {
         const index = await this.get<{results:{id:string;name:string;type:number}[]}>(
           'tv/'+row.tmdb_id+'/episode_groups', own);
-        const groups = index.results.filter(g => g.type === 6 && /^seasons$/i.test(g.name.trim()));
+        let groups = index.results.filter(g => g.type === 6 && /^seasons$/i.test(g.name.trim()));
+        // Placeholders move every later number, so a split by air date is worth using there too.
+        const aired = index.results.filter(g => g.type === 1 && /^seasons?(?: order)?$/i.test(g.name.trim()));
+        if (!groups.length && aired.length && placeholderNumbers(await this.episodes(row,1,own)).length) groups = aired;
         if (groups.length && groups.length <= 3 && groups.every(g => /^[a-f0-9]{24}$/.test(g.id))) {
           const missing = this.db.get('SELECT 1 FROM episodes WHERE title_id=:id AND season_number=1 AND tmdb_episode_id IS NULL LIMIT 1', {id:row.id});
           await this.episodes(row,1,own,!!missing);
