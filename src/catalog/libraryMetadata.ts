@@ -9,7 +9,8 @@ import { knownEpisodes, packLayout, placeEpisodes, placesByTitle, reorderedSeaso
 import { titleVariants } from './titleVariants.ts';
 import { findSpecial, specialNumber, specialsFor, UNNUMBERED } from './specials.ts';
 import { datedLabel } from '../discovery/identity.ts';
-import { canonicalTitle, match, withoutPrefix } from '../discovery/match.ts';
+import { canonicalTitle, match, matchFile, withoutPrefix } from '../discovery/match.ts';
+import { listedPack } from '../discovery/packFiles.ts';
 import type { Row } from './tmdb.ts';
 import { createHash } from 'node:crypto';
 
@@ -152,9 +153,9 @@ export function resolveDiscoveredFiles(
     const hint = marker?.index === 0 ? parseHint(file.name, file.parent, true, file.path) : null;
     const label = hint ? [hint.title, hint.year, name].filter(Boolean).join(' ') :
       query.key.startsWith('movie:') ? movieFileLabel(name, file.parent, file.path) ?? name : name;
-    const candidate = match(query, {
+    const candidate = matchFile(query, {
       releaseId: file.releaseId, name: label, sizeBytes: file.size ?? undefined, authorized: true,
-    }, 'library');
+    }, 'library', () => listedPack(ctx.db, query, file.releaseId, now ?? Date.now()));
     if (candidate && candidate.confidence >= 0.9) resolved.set(file.releaseId, file);
   }
   if (query.key.startsWith('movie:')) for (const releaseId of releaseIds) {
@@ -281,6 +282,8 @@ function parseHint(name: string, parent: string, anchored: boolean, path: string
       .replace(/[._]/g, ' ')
       .split(/\b(?:s\d+|(?:seasons?|staffel|saison|temporada|stagione|seizoen|sezon)\s*\d+|complete series|complete seasons?|\d{3,4}p)\b/i)[0]!
       .trim();
+  // Some services name a pack after one of its files. "S01E08 Winter.mkv" isn't a show.
+  if (ep?.index === 0 && episodeMarker(prefix)?.index === 0) return null;
   // "(1984-1996)" spans a show or a collection, so it never dates one movie.
   const span = [...prefix.matchAll(/[\s(\[]((?:19|20)\d{2})(?:-|\s+-\s+(?=\d{4}[)\]]))((?:19|20)\d{2})(?=$|[\s)\]])/g)]
     .find(m => Number(m[2]) > Number(m[1]));

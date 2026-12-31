@@ -82,6 +82,8 @@ export interface DiscoveryQuery {
     holds: (name: string) => boolean;
     /** Whether a file with this episode's number can be this episode. */
     fits: (name: string) => boolean;
+    /** Whether a file has exactly this episode's title and its number. */
+    same: (name: string) => boolean;
   };
   /** Set only for a special, which is identified by name. See catalog/specials.ts. */
   specials?: import('./catalog/specials.ts').Specials;

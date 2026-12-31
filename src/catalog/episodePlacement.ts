@@ -179,14 +179,14 @@ export function placeEpisodes(name: string, season: number, numbers: readonly nu
   return first && places.every((p, i) => p?.season === first.season && p.number === first.number + i) ? places.map(p => listed(episodes, p!)) : null;
 }
 
-/** Whether a file numbered as another episode has exactly this one's title. */
-export function titledAs(name: string, place: Place, episodes: readonly EpisodeName[]): boolean {
+/** Whether a file has exactly this episode's title, and either its number or, when `moved`, another one. */
+export function titledAs(name: string, place: Place, episodes: readonly EpisodeName[], moved = true): boolean {
   const marker = episodeMarker(name.split(/[\\/]/).at(-1)!);
   if (marker?.episodes.length !== 1) return false;
   const claimed = listed(episodes, { season: marker.season, number: marker.episodes[0]! });
   const titled = placesByTitle(name, episodes, true), first = titled?.length === 1 ? titled[0]![0]! : undefined;
   return first?.season === place.season && first.number === place.number &&
-    (claimed.season !== place.season || claimed.number !== place.number);
+    (claimed.season !== place.season || claimed.number !== place.number) === moved;
 }
 
 /** Seasons of a pack in which titles contradict the numbers more often than they confirm them. */

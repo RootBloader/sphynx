@@ -3,7 +3,14 @@ import { specialsFor } from '../catalog/specials.ts';
 import type { Candidate, DiscoveryQuery } from '../contracts.ts';
 import type { Database } from '../database/db.ts';
 import { episodeMarker } from '../media/fileInfo.ts';
-import { match, merge } from './match.ts';
+import { match, matchFile, merge } from './match.ts';
+
+/** Whether a source lists this release as a pack of the wanted season under the show's own name. */
+export function listedPack(db: Database, q: DiscoveryQuery, releaseId: string, now: number) {
+  return !!db.get(`SELECT 1 FROM discovery_packs p JOIN discovery_results r USING(connection_id,media_key,provider)
+    WHERE p.connection_id=:account AND p.media_key GLOB :season AND p.release_id=:releaseId AND r.expires_at>:now LIMIT 1`,
+    { account: q.connectionId, season: q.key.slice(0, q.key.lastIndexOf(':') + 1) + '*', releaseId, now });
+}
 
 // Only reuse a release returned for this account, provider revision and series.
 // A derived match must never authorize another match or extend the original TTL.
@@ -48,7 +55,8 @@ export function packFiles(db: Database, q: DiscoveryQuery, provider: string, rev
   const moved = new Set(found.map(m => m.releaseId));
   for (const file of rows) {
     if (moved.has(file.releaseId)) continue;
-    const candidate = match(q, {releaseId:file.releaseId, name:file.name, sizeBytes:file.bytes ?? undefined, authorized:true}, provider);
+    const candidate = matchFile(q, {releaseId:file.releaseId, name:file.name, sizeBytes:file.bytes ?? undefined, authorized:true}, provider,
+      () => listedPack(db, q, file.releaseId, now));
     if (candidate) found.push({...candidate, packFile:true});
   }
   return merge(found);

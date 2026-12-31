@@ -97,6 +97,15 @@ export function match(q: DiscoveryQuery, r: ProviderResult, provider: string): C
   return candidate(q, r, releaseId, name, hints, provider, confidence);
 }
 
+/**
+ * Match a file inside a release. One without a show's name, such as "1x01 Arrival.mkv", counts when the
+ * release is `listed` as a pack of this season and the file has the episode's whole title.
+ */
+export function matchFile(q: DiscoveryQuery, r: ProviderResult, provider: string, listed: () => boolean): Candidate | null {
+  return match(q, r, provider) ?? (episodeMarker(r.name)?.index === 0 && q.titled?.same(r.name) && listed()
+    ? match(q, { ...r, name: q.title + ' ' + r.name }, provider) : null);
+}
+
 /** Releases such as "Show - 1071", grouped by that number. */
 export function numberedReleases(rows: ProviderResult[], q: DiscoveryQuery) {
   const names = seriesNames(q);

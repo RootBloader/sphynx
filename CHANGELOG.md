@@ -4,6 +4,7 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Files without a show name.** A file such as `1x01 Arrival.mkv` plays when its pack is listed as that season of the show & the file has the episode's number & title. It was refused if the storage service had named the pack after one of its files.
 - **archive.org example.** An extension in `extension_examples` finds, adds & plays public domain films from archive.org without an account.
 
 ## [0.6.0] - 2026-12-30

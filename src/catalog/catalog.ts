@@ -5,8 +5,8 @@ import { broadcastLengths, broadcastNumber, episodeOrder, listedNumber, plainNum
 import { specialNumber, specialsFor } from './specials.ts';
 import type { CheckAvailability } from './availabilityBatch.ts';
 import { canonicalTitle, dailyTitle, datedLabel } from '../discovery/identity.ts';
-import { match, validReleaseId, withoutPrefix } from '../discovery/match.ts';
-import { invalidatePackMisses } from '../discovery/packFiles.ts';
+import { matchFile, validReleaseId, withoutPrefix } from '../discovery/match.ts';
+import { invalidatePackMisses, listedPack } from '../discovery/packFiles.ts';
 import { episodeLookbackDays, personalRenewals, renewalTitle, seriesAnchor, successor, watchingWindow } from './continuation.ts';
 import { fairQueue, split } from './fairQueue.ts';
 import { HomeReleases, premiereYears, releaseParams, waiting, waitingForHome } from './homeRelease.ts';
@@ -752,6 +752,7 @@ export class CatalogService {
         ? target.name?.toLowerCase().match(/[a-z\d]{4,}/g)?.sort((a, b) => b.length - a.length)[0] : undefined;
       const titled = word ? {
         word, fits: validSpan,
+        same: (name: string) => titledAs(name, { season: Number(season), number: target!.number }, listed, false),
         holds: (name: string) => {
           // Two seasons can share a title, so the season the file claims must be known as well.
           const claimed = episodeMarker(name)?.season;
@@ -863,7 +864,8 @@ export class CatalogService {
           const byTitle = new Set(matches.filter(m => m.titled).map(m => m.releaseId));
           const contradicted = new Set(inventory.map(f => f.releaseId).filter(id => !byTitle.has(id)));
           for (const {releaseId, name} of inventory) {
-            if (name && validSpan(name) && match(query, { releaseId, name, authorized: true }, 'storage')) contradicted.delete(releaseId);
+            if (name && validSpan(name) && matchFile(query, { releaseId, name, authorized: true }, 'storage',
+              () => listedPack(this.ctx.db, query, releaseId, this.now()))) contradicted.delete(releaseId);
           }
           for (const releaseId of contradicted) immediate.delete(releaseId);
           // A pack that numbers its seasons differently would play another episode.

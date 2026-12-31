@@ -178,3 +178,22 @@ test('a film whose name ends in a year is searched with its release year as well
   const { availability, sources } = await new CatalogService(ctx, ctx.discovery, Date.now).sources(c, 'movie:84');
   assert.deepEqual([availability, sources.map(s => s.name), asked], ['account_access_required', [good], ['Harbor 2049', 'Harbor 2049 2017']]);
 });
+
+test('a pack named after one of its files still opens the right episode', async t => {
+  const show = { id: 97, name: 'Amber Coast', seasons: [{ season_number: 1, episode_count: 3 }] };
+  const seasons = [[{ name: 'Arrival' }, { name: 'Harvest' }, { name: 'Winter' }]];
+  const files = ['1x01 Arrival.mkv', '1x02 Harvest.mkv', '1x03 Lanterns.mkv'];
+  const named = { ...pack(...files), name: files[1]! };
+  const s = await open(t, show, seasons, (_, { mode }) => mode === 'search' ? [{ releaseId: 'c'.repeat(40), name: 'Amber Coast Season 1 1080p' }] : []);
+  s.fake.ready.set('c'.repeat(40), named);
+  assert.deepEqual(await s.check(1, 1), ['account_access_required', 'Amber Coast ' + files[0]]);
+  assert.deepEqual(await s.check(1, 2), ['account_access_required', 'Amber Coast ' + files[1]]);
+  assert.deepEqual(await s.check(1, 3), ['unavailable'], 'its number is right but its title is not');
+  s.fake.onCall = method => { if (method === 'add') s.account.items.push({ ...cloudItem(9, 'c'.repeat(40), files.map((name, i) => [i, name, 400_000_000])), name: files[1]! }); };
+  assert.equal(await s.play(1, 1), files[0]);
+
+  // Without the show's name on the release, nothing says which show the files are from.
+  const unlisted = await open(t, show, seasons, (_, { mode }) => mode === 'search' ? [{ releaseId: 'c'.repeat(40), name: 'Season 1 1080p' }] : []);
+  unlisted.fake.ready.set('c'.repeat(40), named);
+  assert.deepEqual(await unlisted.check(1, 1), ['unavailable']);
+});
