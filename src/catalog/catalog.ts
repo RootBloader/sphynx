@@ -765,7 +765,7 @@ export class CatalogService {
       const imports = this.ctx.storage.imports;
       const query = {
         ...(imports && { acceptsRelease: (id: string) => imports.eligible(id, !!options.imports) }),
-        aliases: target ? this.metadata.aliases(row.id) : undefined,
+        aliases: this.metadata.aliases(row.id), original: this.metadata.original(row.id),
         episodeName: target?.name, dated, titled,
         absolute: absolute && absolute - placeholders.filter(n => n < target!.number).length,
         ...((absolute || seasonLengths) && (JSON.parse(row.genres_json ?? '[]') as number[]).includes(16) &&

@@ -37,7 +37,7 @@ export function validReleaseId(input: string): string | null {
 // movie's title, only the text after it can be a season or pack label.
 function afterMovieTitle(q: DiscoveryQuery, label: string) {
   const text = canonicalTitle(withoutPrefix(label, q.year));
-  for (const title of [canonicalTitle(q.title), canonicalTitle(q.title.replace(/['’ʼ]/g, ' '))])
+  for (const title of [canonicalTitle(q.title), canonicalTitle(q.title.replace(/['’ʼ]/g, ' ')), ...q.aliases ?? []])
     if (title && (text === title || text.startsWith(title + ' '))) return text.slice(title.length);
 }
 
@@ -84,6 +84,8 @@ export function match(q: DiscoveryQuery, r: ProviderResult, provider: string): C
   }
   if (text !== title && !text.startsWith(title + ' ') && /['’ʼ]/.test(q.title))
     title = canonicalTitle(q.title.replace(/['’ʼ]/g, ' '));
+  if (!season && text !== title && !text.startsWith(title + ' '))
+    title = q.aliases?.find(n => text === n || text.startsWith(n + ' ')) ?? title;
   const suffix = text.slice(title.length).trim();
   const year = /^(19\d{2}|20\d{2})(?: |$)/.exec(suffix)?.[1];
   if (year && q.year && Number(year) !== q.year && (season || !q.premiereYears?.includes(Number(year)))) return null;

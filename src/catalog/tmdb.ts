@@ -1,4 +1,4 @@
-import { seriesAliases } from '../discovery/identity.ts';
+import { canonicalTitle, originalName, seriesAliases } from '../discovery/identity.ts';
 import { MetadataQueue, busy } from './metadataQueue.ts';
 import { releaseWindows, type RegionalDates } from './homeRelease.ts';
 import { placeholderNumbers, verifiedLengths, type EpisodeGroup } from './episodeOrder.ts';
@@ -43,6 +43,8 @@ interface Media {
   alternative_titles?: { results?: {title: string}[] };
   original_title?: string;
   original_name?: string;
+  /** Ours, not TMDB's. See `ownsOriginal`. */
+  owns_original?: boolean;
   adult?: boolean;
   vote_average?: number;
   vote_count?: number;
@@ -78,6 +80,9 @@ interface Media {
 }
 export type SearchCategory = 'movie' | 'tv' | 'person' | 'collection';
 
+const original = (kind: string, m: Media) => kind === 'tv' ? m.original_name : m.original_title;
+const names = (kind: string, m: Media) => [m.title, m.name, original(kind, m)].filter(name => typeof name === 'string');
+
 interface Page {
   results: Media[];
   total_pages: number;
@@ -100,6 +105,7 @@ export interface Row {
   media_type: 'movie' | 'tv';
   tmdb_id: number;
   title: string;
+  original_title?: string | null;
   year: number | null;
   overview: string;
   poster_path: string | null;
@@ -352,9 +358,9 @@ export class Metadata {
       OR content_rating IS NOT coalesce(:rating,content_rating)
       OR coalesce(logo_path,'') IS NOT coalesce(:logo,logo_path,'')`;
     return this.db.get<Row>(
-      `INSERT INTO titles(media_type,tmdb_id,title,year,overview,poster_path,backdrop_path,popularity,metadata_fetched_at,detail_at,release_date,genres_json,runtime_minutes,cast_json,trailer_key,crew_json,vote_average,vote_count,content_rating,status,logo_path)
-      VALUES(:kind,:id,:title,:year,:overview,:poster,:backdrop,:pop,:now,:detail,:release,:genres,:runtime,:cast,:trailer,:crew,:score,:votes,:rating,:status,:logo)
-      ON CONFLICT(media_type,tmdb_id) DO UPDATE SET title=excluded.title,year=excluded.year,
+      `INSERT INTO titles(media_type,tmdb_id,title,original_title,year,overview,poster_path,backdrop_path,popularity,metadata_fetched_at,detail_at,release_date,genres_json,runtime_minutes,cast_json,trailer_key,crew_json,vote_average,vote_count,content_rating,status,logo_path)
+      VALUES(:kind,:id,:title,:original,:year,:overview,:poster,:backdrop,:pop,:now,:detail,:release,:genres,:runtime,:cast,:trailer,:crew,:score,:votes,:rating,:status,:logo)
+      ON CONFLICT(media_type,tmdb_id) DO UPDATE SET title=excluded.title,original_title=COALESCE(:original,titles.original_title),year=excluded.year,
       metadata_expires_at=NULL,overview=excluded.overview,poster_path=excluded.poster_path,backdrop_path=excluded.backdrop_path,
       status=COALESCE(:status,titles.status),
       release_date=COALESCE(:release,titles.release_date), genres_json=COALESCE(:genres,titles.genres_json),
@@ -373,6 +379,8 @@ export class Metadata {
         kind,
         id: m.id,
         title,
+        // Only full details also settle whether releases can be told apart by it.
+        original: detail ? original(kind, m) || title : null,
         year: Number(date?.slice(0, 4)) || null,
         overview: m.overview ?? '',
         poster: art(m.poster_path),
@@ -408,6 +416,14 @@ export class Metadata {
    * contribute results that `same` accepts. `partial` says that TMDB had more than were read.
    */
   async lookupLibrary(kind: 'movie' | 'tv', title: string, year: number | undefined, signal: AbortSignal, refresh = false, same?: (title: string) => boolean) {
+    const { found, partial } = await this.lookup(kind, title, year, signal, refresh, same);
+    const rows = this.db.transaction(() => found.map((m) => ({
+      ...this.save(m, kind), original: original(kind, m), countries: m.origin_country ?? [],
+    })));
+    return { rows, partial };
+  }
+
+  private async lookup(kind: string, title: string, year: number | undefined, signal?: AbortSignal, refresh = false, same?: (title: string) => boolean) {
     const params = new URLSearchParams({ query: title, include_adult: 'false' });
     if (year) params.set(kind === 'movie' ? 'year' : 'first_air_date_year', String(year));
     const path = 'search/' + kind + '?' + params;
@@ -415,18 +431,32 @@ export class Metadata {
       if (refresh) this.pages.delete(path);
       return this.page(path, signal);
     };
-    const original = (m: Media) => kind === 'tv' ? m.original_name : m.original_title;
     const first = await read(path), found = [...first.results];
     const pages = Math.min(first.total_pages, 3);
     for (let n = 2; n <= pages; n++) {
       const { results } = await read(path + '&page=' + n);
-      found.push(...results.filter(m => [m.title, m.name, original(m)].some(name => typeof name === 'string' && same?.(name))));
+      found.push(...results.filter(m => names(kind, m).some(name => same?.(name))));
     }
-    const unique = [...new Map(found.map(m => [m.id, m])).values()];
-    const rows = this.db.transaction(() => unique.map((m) => ({
-      ...this.save(m, kind), original: original(m), countries: m.origin_country ?? [],
-    })));
-    return { rows, partial: first.total_pages > pages };
+    return { found: [...new Map(found.map(m => [m.id, m])).values()], partial: first.total_pages > pages };
+  }
+
+  /**
+   * Whether a release under this title's original name can only mean this title. A movie also has
+   * its year for that. Undefined when TMDB didn't answer, which leaves the earlier answer in place.
+   */
+  private async ownsOriginal(kind: string, m: Media, signal?: AbortSignal): Promise<boolean | undefined> {
+    const title = (m.title || m.name)!, listed = original(kind, m), name = originalName(title, listed);
+    // "Batman" for "Batman: The Animated Series" names more than this show.
+    if (!listed || !name || kind === 'tv' && canonicalTitle(title).startsWith(name + ' ')) return false;
+    const year = (m: Media) => (m.release_date || m.first_air_date)?.slice(0, 4);
+    const same = (other: string) => canonicalTitle(other) === name;
+    try {
+      const { found, partial } = await this.lookup(kind, listed, kind === 'movie' ? Number(year(m)) || undefined : undefined, signal, false, same);
+      return !partial && !found.some(other => other.id !== m.id && names(kind, other).some(same) && (kind === 'tv' || year(other) === year(m)));
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
   }
 
   /** Every name TMDB lists for a title, such as its French, German or romanized one. */
@@ -446,10 +476,16 @@ export class Metadata {
     return names;
   }
 
+  /** Other names that releases of this title carry, in canonical form. */
   aliases(id: number) {
     return this.db.all<{normalized:string}>(
-      "SELECT normalized FROM title_aliases WHERE title_id=:id AND kind='alternative' ORDER BY normalized", {id},
+      "SELECT normalized FROM title_aliases WHERE title_id=:id AND kind IN ('alternative','original') ORDER BY normalized", {id},
     ).map(a => a.normalized);
+  }
+
+  /** The title in its own language, when a release under that name can only mean this title. */
+  original(id: number) {
+    return this.db.get<{display:string}>("SELECT display FROM title_aliases WHERE title_id=:id AND kind='original'", {id})?.display;
   }
 
   async firstEpisode(row: Row, signal: AbortSignal, dates?: ReadonlySet<string>): Promise<PlayKey | null> {
@@ -751,9 +787,15 @@ export class Metadata {
     const needsStatus = details && kind === 'tv' && cached && !cached.status &&
       this.db.get('SELECT 1 FROM watchlist WHERE title_id=:id LIMIT 1', { id: cached.id });
     const needsDates = kind === 'movie' && cached?.release_windows == null && this.config.waitForHomeRelease !== false;
-    if (!refresh && cached && (!details || (!needsStatus && !needsDates && cached.detail_at && cached.detail_at > this.now() - this.detailTTL)))
-      return cached;
-    return this.storeDetails(kind!, await this.fetchDetails(kind!, id!, signal));
+    const current = !refresh && cached && (!details || (!needsStatus && !needsDates && cached.detail_at && cached.detail_at > this.now() - this.detailTTL));
+    if (current && (!details || cached.original_title != null)) return cached;
+    try {
+      return this.storeDetails(kind!, await this.fetchDetails(kind!, id!, signal));
+    } catch (error) {
+      // Titles saved before original titles were kept still open while TMDB can't be reached.
+      if (current && !signal?.aborted) return cached;
+      throw error;
+    }
   }
 
   /**
@@ -776,6 +818,7 @@ export class Metadata {
       const { overview } = await this.enrich({ key: `${kind}:${id}` as TitleKey, title: (m.title || m.name)!, year, overview: m.overview ?? null }, signal);
       m.overview = overview ?? m.overview;
     }
+    if (m.title || m.name) m.owns_original = await this.ownsOriginal(kind, m, signal);
     return m;
   }
 
@@ -793,6 +836,8 @@ export class Metadata {
           }
         }
       }
+      if (m.owns_original !== undefined)
+        this.db.run("DELETE FROM title_aliases WHERE title_id=:id AND kind='original'", {id:row.id});
       if (kind === 'tv') {
         this.syncSeasons(row, m);
         if (Array.isArray(m.alternative_titles?.results)) {
@@ -803,6 +848,9 @@ export class Metadata {
               VALUES(:id,:alias,:alias,'alternative')`, {id:row.id,alias});
         }
       }
+      // The alternative titles may already have it.
+      if (m.owns_original) this.db.run(`INSERT OR REPLACE INTO title_aliases(title_id,normalized,display,kind)
+        VALUES(:id,:name,:original,'original')`, {id:row.id, name:originalName(row.title, row.original_title), original:row.original_title});
       return row;
     });
   }
@@ -883,14 +931,14 @@ export class Metadata {
   }
 
   /**
-   * Complete titles that lack details or a logo, those shown in Catro first. One request at a time
+   * Complete titles that lack details, their original title or a logo, those shown in Catro first. One request at a time
    * at background priority, and only a small share of the TMDB limit each minute.
    */
   async complete(signal: AbortSignal) {
     const batch = Math.min(60, Math.max(2, Math.floor(schedule(this.config).tmdbRpm / 10)));
     for (const [id, until] of this.incomplete) if (until <= this.now()) this.incomplete.delete(id);
     const due = this.db.all<Row>(
-      `SELECT * FROM titles t WHERE (detail_at IS NULL OR logo_path IS NULL) AND metadata_expires_at IS NOT 0
+      `SELECT * FROM titles t WHERE (detail_at IS NULL OR logo_path IS NULL OR original_title IS NULL) AND metadata_expires_at IS NOT 0
          AND id NOT IN (SELECT value FROM json_each(:held))
          AND (in_discovery_pool=1 OR trending_rank IS NOT NULL OR id IN (SELECT title_id FROM watchlist)
            OR id IN (SELECT title_id FROM published_titles WHERE visible=1))
@@ -907,7 +955,7 @@ export class Metadata {
         // Whatever happens, leave this title alone for a while instead of asking on every run.
         this.incomplete.set(row.id, this.now() + 6 * 3600000);
         try {
-          const media = row.detail_at ? undefined : await this.fetchDetails(row.media_type, String(row.tmdb_id), signal, true);
+          const media = row.detail_at && row.original_title != null ? undefined : await this.fetchDetails(row.media_type, String(row.tmdb_id), signal, true);
           const logo = media ? chooseLogo(media.images) : undefined;
           // Only the chosen logo is needed from a long list of images.
           if (media) delete media.images;

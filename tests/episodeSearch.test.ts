@@ -6,14 +6,14 @@ import { CatalogService } from '../src/catalog/catalog.ts';
 import { matchLibrary } from '../src/catalog/libraryMetadata.ts';
 import type { PlayKey } from '../src/contracts.ts';
 
-interface Show { id: number; name: string; first_air_date?: string; genres?: object[]; seasons: { season_number: number; episode_count: number }[] }
+interface Show { id: number; name: string; original_name?: string; alternative_titles?: object; first_air_date?: string; genres?: object[]; seasons: { season_number: number; episode_count: number }[] }
 interface Episode { id?: number; name: string; air_date?: string; season_number?: number; episode_number?: number }
 
 const animation = [{ id: 16, name: 'Animation' }];
 const minute = 60_000;
 
 /** One show, what the index answers, and a way to check an episode as a viewer opening it would. */
-async function open(t: TestContext, show: Show, seasons: Episode[][], search: Search, groups: { id: string; name: string; type: number; groups: object[] }[] = []) {
+async function open(t: TestContext, show: Show, seasons: Episode[][], search: Search, groups: { id: string; name: string; type: number; groups: object[] }[] = [], others: Show[] = []) {
   const fake = new FakeCloud();
   const account = fake.addAccount('fixture-credentials', 1);
   let now = Date.now();
@@ -26,7 +26,7 @@ async function open(t: TestContext, show: Show, seasons: Episode[][], search: Se
       if (season) return Response.json({ episodes: seasons[Number(season) - 1]!.map((e, i) => ({ id: 100 + i + 1, episode_number: i + 1, ...e })) });
       if (pathname.endsWith('/episode_groups')) return Response.json({ results: groups.map(({ id, name, type }) => ({ id, name, type })) });
       const group = groups.find(g => pathname.endsWith(g.id));
-      return Response.json(group ?? (pathname.endsWith('/tv/' + show.id) ? show : { results: pathname.endsWith('/tv') ? [show] : [], total_pages: 1 }));
+      return Response.json(group ?? (pathname.endsWith('/tv/' + show.id) ? show : { results: pathname.endsWith('/tv') ? [show, ...others] : [], total_pages: 1 }));
     },
   });
   const { connectionId: c } = signIn(ctx);
@@ -179,6 +179,43 @@ test('a film whose name ends in a year is searched with its release year as well
   assert.deepEqual([availability, sources.map(s => s.name), asked], ['account_access_required', [good], ['Harbor 2049', 'Harbor 2049 2017']]);
 });
 
+test('a show released only under its original title is found by that name', async t => {
+  const show = { id: 95, name: 'The Quiet Harbor', original_name: 'El puerto tranquilo', seasons: [{ season_number: 1, episode_count: 2 }] };
+  const release = 'El Puerto Tranquilo S01E01 1080p WEB H264', asked: string[] = [];
+  const search: Search = (_, { mode, title }) => {
+    if (mode !== 'search') return [];
+    asked.push(title);
+    return title === 'El puerto tranquilo' ? [{ releaseId: 'a'.repeat(40), name: release }] : [{ releaseId: 'b'.repeat(40), name: 'The Quiet S01E01 1080p WEB' }];
+  };
+  const seasons = [[{ name: 'Arrival' }, { name: 'Winter' }]];
+  const run = async (listed: Show, others: Show[] = []) => {
+    asked.length = 0;
+    const s = await open(t, listed, seasons, search, [], others);
+    for (const id of ['a', 'b']) s.fake.ready.set(id.repeat(40), { name: id === 'a' ? release : 'The Quiet S01E01 1080p WEB', size: 900_000_000 });
+    return s;
+  };
+  const found = await run(show);
+  assert.deepEqual(await found.check(1, 1), ['account_access_required', release]);
+  assert.deepEqual(asked, ['The Quiet Harbor', 'El puerto tranquilo'], 'its usual title comes first');
+  assert.deepEqual(await found.check(1, 2), ['unavailable'], 'another episode does not take the file');
+
+  const same = await run({ ...show, original_name: show.name });
+  assert.deepEqual([await same.check(1, 1), asked], [['unavailable'], ['The Quiet Harbor']], 'nothing more to search for');
+
+  // TMDB can list it among the alternative titles too.
+  const twice = await run({ ...show, name: 'Night Fall', original_name: 'Nightfall', alternative_titles: { results: [{ title: 'Nightfall' }] } });
+  await twice.check(1, 1);
+  assert.deepEqual(asked, ['Night Fall', 'Nightfall']);
+
+  // The name alone can't tell which of two shows a release belongs to.
+  const shared = await run(show, [{ id: 96, name: 'El Puerto Tranquilo', seasons: [] }]);
+  assert.deepEqual([await shared.check(1, 1), asked], [['unavailable'], ['The Quiet Harbor']]);
+
+  // Nor does the start of its own title, which can name a whole franchise.
+  const franchise = await run({ ...show, original_name: 'The Quiet' });
+  assert.deepEqual([await franchise.check(1, 1), asked], [['unavailable'], ['The Quiet Harbor']]);
+});
+
 test('a pack named after one of its files still opens the right episode', async t => {
   const show = { id: 97, name: 'Amber Coast', seasons: [{ season_number: 1, episode_count: 3 }] };
   const seasons = [[{ name: 'Arrival' }, { name: 'Harvest' }, { name: 'Winter' }]];
@@ -196,4 +233,36 @@ test('a pack named after one of its files still opens the right episode', async 
   const unlisted = await open(t, show, seasons, (_, { mode }) => mode === 'search' ? [{ releaseId: 'c'.repeat(40), name: 'Season 1 1080p' }] : []);
   unlisted.fake.ready.set('c'.repeat(40), named);
   assert.deepEqual(await unlisted.check(1, 1), ['unavailable']);
+});
+
+test('a movie is found by its original title when the year agrees', async t => {
+  const film = { id: 98, title: 'The Salt Road', original_title: 'La ruta de la sal', media_type: 'movie', release_date: '2011-03-04' };
+  const good = 'La Ruta de la Sal 2011 1080p BluRay x264.mkv', remake = 'La Ruta de la Sal 2019 1080p BluRay x264.mkv', undated = 'La Ruta de la Sal 1080p BluRay x264.mkv';
+  const fake = new FakeCloud(), asked: string[] = [];
+  let offline = false, now = Date.now();
+  fake.addAccount('fixture-credentials', 1);
+  const releases = [good, remake, undated].map((name, i) => ({ releaseId: String(i + 1).repeat(40), name }));
+  for (const { releaseId, name } of releases) fake.ready.set(releaseId, { name, size: 900_000_000 });
+  const { ctx, db } = await testApp(t, {
+    fake, now: () => now, integrations: [...cloud('fixture-credentials'), integration('finder', 'finder', 'names', { endpoint: 'https://finder.invalid', requestsPerMinute: 300 })],
+    env: { TMDB_READ_TOKEN: 'test-token', POOL_MOVIES: '0', POOL_SERIES: '0' },
+    tmdbFetch: async url => offline ? new Response('', { status: 503 }) :
+      Response.json(new URL(String(url)).pathname.endsWith('/movie/98') ? film : { results: [film], total_pages: 1 }),
+    search: (_, { title }) => { asked.push(title); return title === 'La ruta de la sal' ? releases : []; },
+  });
+  const { connectionId: c } = signIn(ctx);
+  await ctx.services.library.sync(c, 'interactive');
+  await ctx.metadata.title('movie:98', true);
+  const { sources } = await new CatalogService(ctx, ctx.discovery, () => now).sources(c, 'movie:98');
+  assert.deepEqual([sources.map(s => s.name), asked], [[good], ['The Salt Road', 'La ruta de la sal']]);
+
+  // A title saved by an earlier version learns its original title when it's opened, and opens without TMDB too.
+  db.run("DELETE FROM title_aliases WHERE kind='original'");
+  db.run('UPDATE titles SET original_title=NULL,detail_at=:now', { now });
+  offline = true;
+  assert.equal((await ctx.metadata.title('movie:98', true)).title, 'The Salt Road');
+  offline = false;
+  now += 60 * minute;
+  const { id } = await ctx.metadata.title('movie:98', true);
+  assert.equal(ctx.metadata.original(id), 'La ruta de la sal');
 });

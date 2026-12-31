@@ -280,7 +280,7 @@ export class Registry implements DiscoveryEngine {
     const id = e.provider.id;
     const source = typeof e.revision === 'string' ? e.revision : await e.revision();
     const revision = createHash('sha256')
-      .update(JSON.stringify(q.key.startsWith('episode:') ? [q.title, q.year, source, q.seasonLengths ?? 5, q.specials, q.aliases, q.dated, q.absolute, ...q.placeholders ? [q.placeholders] : [], ...q.numbered ? [q.numbered] : []] : [q.title, q.year, source, 5, q.premiereYears]))
+      .update(JSON.stringify(q.key.startsWith('episode:') ? [q.title, q.year, source, q.seasonLengths ?? 5, q.specials, q.aliases, q.dated, q.absolute, ...q.placeholders ? [q.placeholders] : [], ...q.numbered ? [q.numbered] : []] : [q.title, q.year, source, 5, q.premiereYears, ...q.original ? [q.original] : []]))
       .digest('hex');
     // Packs found for a regular season can hold its specials too.
     const regular = q.specials ? createHash('sha256')
@@ -418,6 +418,14 @@ export class Registry implements DiscoveryEngine {
             } catch (error) {
               if (!rows.length) throw error;
             }
+            collect(extra);
+            rows.push(...extra);
+          }
+          // Releases from a title's own country often carry only its original title.
+          if (q.original && e.provider.titleSearch && !found.some(c => c.authorized && c.confidence >= 0.9) && room()) {
+            const extra = await e.provider.search({...numbered,...(lookup && {lookup}),title:q.original,signal,followUp:true})
+              .catch(error => { if (!rows.length) throw error; return []; });
+            q.signal?.throwIfAborted();
             collect(extra);
             rows.push(...extra);
           }

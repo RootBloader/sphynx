@@ -211,7 +211,7 @@ function onlyMovieFile(query: DiscoveryQuery, file: { releaseId: string; name: s
       isSampleFile(name, file.size) || isSupplement(name)) return false;
   // Only the release's own folder may hold it, never an extras or disc folder inside.
   if (path.split(/[\\/]/).length > 2) return false;
-  return spells(name, query.title, query.year, query.premiereYears);
+  return [query.title, ...query.aliases ?? []].some(title => spells(name, title, query.year, query.premiereYears));
 }
 
 // Some releases use Title.Year.Quality-GROUP/group-title.year.mkv. Never

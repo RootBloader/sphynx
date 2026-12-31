@@ -45,7 +45,10 @@ export interface DiscoveryQuery {
   seasonLengths?: number[];
   episodeTitles?: ReadonlyMap<string,number[]>;
   lookup?: [number,number];
+  /** Other names a release may carry, in canonical form. */
   aliases?: string[];
+  /** The title in its own language, which is also one of the aliases. Searched when `title` finds nothing. */
+  original?: string;
   episodeName?: string;
   dated?: { title: string; date: string };
   /** The number this episode has in a name without a season. See `plainNumber`. */

@@ -56,6 +56,12 @@ export function seriesAliases(title:string, countries:string[], alternatives:str
   return [...aliases].slice(0,24);
 }
 
+/** The title in its own language as releases spell it, unless it's the same or too short to tell two titles apart. */
+export function originalName(title: string, original: string|null|undefined) {
+  const name = canonicalTitle(original ?? '');
+  return name.length < 3 || name === canonicalTitle(title) ? undefined : name;
+}
+
 /** Whether an index could read the end of a title, such as "Harbor 2049", as the wrong release year. */
 export function endsInYear(title: string, year: number|null) {
   const number = /\b(?:19|20)\d\d$/.exec(title)?.[0];
