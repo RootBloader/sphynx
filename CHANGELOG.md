@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
 - **Original titles.** A show or movie that is released only under its title in its own language is found, as long as TMDB has no other show, or movie from the same year, under that name. The usual title is still searched first.
 - **Files without a show name.** A file such as `1x01 Arrival.mkv` plays when its pack is listed as that season of the show & the file has the episode's number & title. It was refused if the storage service had named the pack after one of its files.
 - **archive.org example.** An extension in `extension_examples` finds, adds & plays public domain films from archive.org without an account.
