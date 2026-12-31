@@ -1,0 +1,63 @@
+{
+  "manifestVersion": 1,
+  "id": "archive-org",
+  "name": "archive.org",
+  "version": "1.0.0",
+  "description": "Find, add and play films from archive.org that are in the public domain in the United States.",
+  "protocol": 2,
+  "entry": "extension.mjs",
+  "integrations": [
+    {
+      "id": "library",
+      "name": "archive.org Library",
+      "service": "archive.org",
+      "description": "The films people added, plus the public domain films watched most on archive.org this week.",
+      "single": true,
+      "storage": {
+        "namespace": "archive.org",
+        "kinds": ["film"],
+        "links": "reusable",
+        "delivery": "Direct link to archive.org",
+        "refresh": { "default": 60, "min": 5 },
+        "revision": true
+      },
+      "settings": [
+        {
+          "key": "featured", "type": "number", "label": "Featured films",
+          "default": 200, "min": 0, "max": 500,
+          "help": "How many of this week’s most watched films to keep in the library. The list changes once a day. Films that people added stay. Enter 0 to list only those."
+        },
+        {
+          "key": "requestsPerMinute", "type": "number", "label": "Requests per minute", "advanced": true,
+          "default": 60, "min": 10, "max": 120,
+          "help": "The most requests Sphynx aims to send to archive.org in a minute, for this library and its search together."
+        }
+      ],
+      "tasks": [{ "id": "feature", "name": "Update featured films", "everyMinutes": 60 }]
+    },
+    {
+      "id": "search",
+      "name": "Add from archive.org",
+      "service": "archive.org",
+      "description": "Looks for a public domain film when someone opens its page. Pressing Play adds it to the library.",
+      "single": true,
+      "discovery": { "namespace": "archive.org", "remote": true },
+      "acquisition": {
+        "namespace": "archive.org",
+        "check": true,
+        "requests": true,
+        "batch": 20,
+        "availabilityScope": "archive-org",
+        "destinations": ["library"],
+        "withLibrary": true
+      },
+      "settings": [
+        {
+          "key": "requestsPerMinute", "type": "number", "label": "Requests per minute", "advanced": true, "inherit": true,
+          "min": 10, "max": 120,
+          "help": "Leave empty to use the number from your archive.org library."
+        }
+      ]
+    }
+  ]
+}

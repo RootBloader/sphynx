@@ -193,7 +193,7 @@ Sphynx itself contacts only `api.themoviedb.org`; extensions contact the service
 
 ## Extensions
 
-An extension connects Sphynx to a service. WebDAV, web folders & S3 are included, & **Extensions → Install from file** adds others, such as the [NAS import example](extension_examples/). You can also write your own, for example one that adds public domain films from archive.org to a library.
+An extension connects Sphynx to a service. WebDAV, web folders & S3 are included, & **Extensions → Install from file** adds others. The [examples](extension_examples/) are ready to install: one [plays public domain films from archive.org](extension_examples/archive-org/), & [NAS import](extension_examples/nas-import/) copies your own videos to WebDAV. You can also write your own.
 
 **An extension is code that runs on your server.** Each runs in its own process, sees only its own settings & can use the network. It can't write files or start programs, & it reads only its own folder unless it asks for file access, which the dashboard shows before you install it.
 

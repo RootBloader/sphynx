@@ -4,6 +4,7 @@ A `.sphynx` file runs as code on your server, so install only files from people 
 
 | Package | What it provides |
 | --- | --- |
+| [archive.org](archive-org.sphynx) | [Find, add & play public domain films, without an account](archive-org/README.md) |
 | [NAS import](nas-import.sphynx) | [Search an HTTPS catalog of your own videos & copy them into a WebDAV folder](nas-import/README.md) |
 
 ## Building

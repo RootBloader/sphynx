@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **archive.org example.** An extension in `extension_examples` finds, adds & plays public domain films from archive.org without an account.
+
 ## [0.6.0] - 2026-12-30
 
 - **Command line.** `./sphynx` does everything the dashboard does, such as `./sphynx sources add`, `scan`, `files` & `restore`. With Docker, it's `docker compose exec sphynx sphynx`. The server can keep running, & the earlier `node src/console.ts` commands still work.
