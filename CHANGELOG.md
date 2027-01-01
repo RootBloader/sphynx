@@ -6,6 +6,7 @@ What changes in each version of Sphynx, newest first.
 
 - **Slow sources.** A source gets 20 seconds to answer a search instead of 6.5. An answer that comes after someone stopped waiting is saved, so their next try has it. Until now, it was thrown away & the search began again.
 - **Only one source.** When there's no backup to ask, people wait up to 12 seconds for a source instead of 6.5.
+- **Extensions that hang.** One that stops answering during a search is started again. Sphynx noticed that only in other calls.
 - **Activity.** A failed search says what went wrong, such as `login refused` or `unexpected response`, & a slow source is listed with its time.
 - **TMDB outages.** A source that needs an IMDb ID no longer counts as failing when TMDB doesn't answer.
 - **Extension SDK 2.2.** Errors from `httpRequest` & `JSON.parse` get their reason by themselves, so a service that answers HTTP 429 gets its pause without extra code. `timeoutMs` is optional, & the [SDK guide](sdk/README.md#time-limits) lists how long each call may take.

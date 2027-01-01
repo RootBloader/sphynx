@@ -7,6 +7,8 @@ import { Registry } from '../src/discovery/index.ts';
 import { discoverySource } from '../src/extensions/discovery.ts';
 import type { ExtensionHost } from '../src/extensions/host.ts';
 import type { ActiveIntegration } from '../src/extensions/mirror.ts';
+import type { Installed } from '../src/extensions/packages.ts';
+import { ExtensionProcess, type Launch } from '../src/extensions/process.ts';
 import { StorageError } from '../src/providers/errors.ts';
 import { integration, memoryDb } from './helpers.ts';
 
@@ -197,4 +199,36 @@ test('a source that can’t say whether it changed keeps its saved results', asy
   const before = await revision();
   down = true;
   assert.equal(await revision(), before);
+});
+
+test('an extension that hangs during a search is started again, but not because someone left', async t => {
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => real(ms / 100));
+  let killed = 0;
+  // It starts, then never answers anything.
+  const launch: Launch = () => {
+    const { promise: exited, resolve } = Promise.withResolvers<string>();
+    let receive = (_line: string) => {};
+    return { exited, kill: () => { killed++; resolve('stopped'); }, transport: {
+      onLine: next => { receive = next; }, drain: async () => {},
+      send: line => {
+        const { id, method } = JSON.parse(line);
+        if (method === 'initialize') queueMicrotask(() => receive(JSON.stringify({ jsonrpc: '2.0', id, result: { protocol: 2, limits: true } })));
+        return true;
+      },
+    } };
+  };
+  const installed = { dir: '', manifest: { id: 'source', version: '1.0.0', protocol: 2 } } as unknown as Installed;
+  const extension = new ExtensionProcess({ installed, server: '1.0.0', launch, handlers: {}, log() {} });
+  t.after(() => extension.stop(0));
+  await extension.start();
+  const left = new AbortController();
+  const search = extension.call('discovery.search', {}, { signal: left.signal });
+  left.abort(new Error('Someone left'));
+  await assert.rejects(search, /Someone left/);
+  await delay(150);
+  assert.equal(killed, 0);
+  await assert.rejects(extension.call('discovery.search', {}, { signal: AbortSignal.timeout(1000) }), { name: 'TimeoutError' });
+  await delay(150);
+  assert.equal(killed, 1);
 });

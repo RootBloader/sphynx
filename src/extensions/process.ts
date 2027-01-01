@@ -57,6 +57,10 @@ const MAX_CRASHES = 5;
 const RETRY_MS = 15 * 60_000;
 const START_TIMEOUT_MS = 20_000;
 
+/** The time for this call ran out. Someone who left gives another reason. */
+const timedOut = (error: unknown) => error instanceof ExtensionError ? /timed out$/.test(error.message)
+  : error instanceof DOMException && error.name === 'TimeoutError';
+
 interface Options {
   installed: Installed;
   server: string;
@@ -194,7 +198,7 @@ export class ExtensionProcess {
     try {
       const peer = await this.#wait(signal, timeoutMs);
       return await peer.call<T>(method, params, { signal, timeoutMs: Math.max(1, timeoutMs - (Date.now() - started)) })
-        .catch(error => { if (error instanceof ExtensionError && /timed out$/.test(error.message)) void this.#probe(); throw error; });
+        .catch(error => { if (timedOut(error)) void this.#probe(); throw error; });
     } finally {
       this.#inFlight--;
     }
