@@ -38,7 +38,19 @@ function languageScore(name: string, preference?: string) {
 
 // Rank a response copy. Catalog and discovery caches are shared by devices with
 // different displays. Ordering must never register a file or change availability.
-export function orderVersions<T extends { sources: Source[]; runtimeMinutes?: number | null }>(result: T, prefs: VersionPreferences) {
+export function orderVersions<T extends { sources: Source[]; runtimeMinutes?: number | null }>(result: T, prefs: VersionPreferences): T {
+  if (!result.sources.some(s => s.part)) return rank(result, prefs);
+  // Any file with the whole episode comes before one with half of it, whatever the quality.
+  // The later parts go last, so a player that gives up on one version never lands on the second half.
+  const pick = (fits: (s: Source) => boolean) => rank({ ...result, sources: result.sources.filter(fits) }, prefs).sources;
+  const first = [...pick(s => s.part === 1 && !!s.nextPart), ...pick(s => s.part === 1 && !s.nextPart)];
+  const byId = new Map(result.sources.map(s => [s.id, s])), later: Source[] = [];
+  for (const start of first) for (let s = byId.get(start.nextPart ?? ''); s; s = byId.get(s.nextPart ?? '')) later.push(s);
+  const linked = new Set(result.sources.map(s => s.nextPart));
+  return { ...result, sources: [...pick(s => !s.part), ...first, ...later, ...pick(s => s.part! > 1 && !linked.has(s.id))] };
+}
+
+function rank<T extends { sources: Source[]; runtimeMinutes?: number | null }>(result: T, prefs: VersionPreferences): T {
   if (!prefs.automatic) return result;
   const range = prefs.preferHDR ?? (prefs.supportsHDR === false ? false : undefined);
   const playable = result.sources.filter(s =>

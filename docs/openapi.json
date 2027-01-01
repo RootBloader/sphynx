@@ -5259,6 +5259,15 @@
                                             "type": "null"
                                           }
                                         ]
+                                      },
+                                      "part": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "description": "Set when this version holds only one part of the episode."
+                                      },
+                                      "nextPart": {
+                                        "type": "string",
+                                        "description": "The id of the version that continues this one. Play it next, before the next episode."
                                       }
                                     }
                                   }
@@ -5506,6 +5515,15 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "part": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "Set when this version holds only one part of the episode."
+                                  },
+                                  "nextPart": {
+                                    "type": "string",
+                                    "description": "The id of the version that continues this one. Play it next, before the next episode."
                                   }
                                 }
                               }
@@ -5760,6 +5778,15 @@
                                     "type": "null"
                                   }
                                 ]
+                              },
+                              "part": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Set when this version holds only one part of the episode."
+                              },
+                              "nextPart": {
+                                "type": "string",
+                                "description": "The id of the version that continues this one. Play it next, before the next episode."
                               }
                             }
                           }

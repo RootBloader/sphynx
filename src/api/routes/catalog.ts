@@ -87,6 +87,8 @@ const source = T.Object({
   edition: T.Optional(nullableString),
   codec: nullableString,
   sizeBytes: nullableInt,
+  part: T.Optional(T.Integer({ minimum: 1, description: 'Set when this version holds only one part of the episode.' })),
+  nextPart: T.Optional(T.String({ description: 'The id of the version that continues this one. Play it next, before the next episode.' })),
 });
 const versionPreferences = {
   audioLanguage: AudioLanguage,

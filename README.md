@@ -303,6 +303,8 @@ Show `userMessage` to the viewer & follow `retryable` & the `Retry-After` header
 
 Add `automatic=true` to a content request to get versions in the best order for the device. `audioLanguage`, `maxHeight`, `supportsHDR` & `preferHDR` refine it.
 
+A version with `part` holds only that part of a double episode. When it ends, play the version whose `id` is in `nextPart`, with the same `key`, before you go to the next episode. A version without `part` has the whole episode, & those come first.
+
 ### Server preparation
 
 An existing version stays playable while another is being prepared. During a background import, a source list can include a `preparation` object:

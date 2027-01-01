@@ -40,6 +40,10 @@ export interface Source {
   id: string; name: string; libraryFileId: number|null; availability: Availability;
   episodes?:number[];formats?:string[];audio?:string[];edition?:string|null;
   height: number|null; hdr: boolean; codec: string|null; sizeBytes: number|null;
+  /** Set when this file holds only one part of the episode. */
+  part?: number;
+  /** The version with the part that follows, from the same release. */
+  nextPart?: string;
 }
 export interface DiscoveryQuery {
   seasonLengths?: number[];

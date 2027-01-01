@@ -4,10 +4,11 @@ import { FakeCloud, cloudItem, type Search } from './cloud.ts';
 import { cloud, integration, signIn, testApp } from './helpers.ts';
 import { CatalogService } from '../src/catalog/catalog.ts';
 import { matchLibrary } from '../src/catalog/libraryMetadata.ts';
+import { orderVersions } from '../src/catalog/versionOrder.ts';
 import type { PlayKey } from '../src/contracts.ts';
 
 interface Show { id: number; name: string; original_name?: string; alternative_titles?: object; first_air_date?: string; genres?: object[]; seasons: { season_number: number; episode_count: number }[] }
-interface Episode { id?: number; name: string; air_date?: string; season_number?: number; episode_number?: number }
+interface Episode { id?: number; name: string; runtime?: number; air_date?: string; season_number?: number; episode_number?: number }
 
 const animation = [{ id: 16, name: 'Animation' }];
 const minute = 60_000;
@@ -34,7 +35,7 @@ async function open(t: TestContext, show: Show, seasons: Episode[][], search: Se
   const catalog = new CatalogService(ctx, ctx.discovery, () => now);
   const key = (season: number, n: number): PlayKey => `episode:${show.id}:${season}:${n}`;
   return {
-    fake, ctx, db, c, account,
+    fake, ctx, db, c, account, catalog, key,
     wait: (minutes: number) => { now += minutes * minute; },
     now: () => now,
     check: async (season: number, n: number) => {
@@ -265,4 +266,103 @@ test('a movie is found by its original title when the year agrees', async t => {
   now += 60 * minute;
   const { id } = await ctx.metadata.title('movie:98', true);
   assert.equal(ctx.metadata.original(id), 'La ruta de la sal');
+});
+
+/** A season whose first episode is a double one on TMDB, & what a viewer is offered for it. */
+async function openDouble(t: TestContext, releases: Record<string, string[] | undefined>, first: Episode = { name: 'The Lighthouse Affair', runtime: 104 }) {
+  const show = { id: 93, name: 'Inspector Vale', seasons: [{ season_number: 1, episode_count: 5 }] };
+  const season = [first, ...['The Quiet Guest', 'A Borrowed Coat', 'Low Water', 'The Last Ferry'].map(name => ({ name, runtime: 52 }))];
+  const s = await open(t, show, [season], (_, { mode }) => mode === 'search' ? Object.keys(releases).map(id => ({ releaseId: id.repeat(40), name: 'Inspector Vale S01 1080p BluRay' })) : []);
+  for (const [id, files] of Object.entries(releases)) if (files) s.fake.ready.set(id.repeat(40), { name: 'pack', size: 4_000_000_000, files: files.map((path, i) => ({ path, size: 2_000_000_000 + i })) });
+  const versions = async (n = 1, prefs = { automatic: true }) => orderVersions(await s.catalog.sources(s.c, s.key(1, n)), prefs).sources;
+  return { ...s, versions,
+    /** Each version's file, its part & the file its next part is in. */
+    listed: async (n = 1) => {
+      const list = await versions(n);
+      return list.map(v => [v.name, v.part, list.find(x => x.id === v.nextPart)?.name]);
+    } };
+}
+const vale = (rest: string) => `Inspector.Vale.${rest}.1080p.BluRay.x264-GRP.mkv`;
+const rest = [vale('S01E02'), vale('S01E03'), vale('S01E04'), vale('S01E05')];
+
+test('a double episode kept in two files lists both halves, and each one plays its own file', async t => {
+  const halves = [vale('S01E01.PART1'), vale('S01E01.PART2')] as const;
+  const s = await openDouble(t, { a: [...halves, ...rest] });
+  // The second half is a byte larger, which used to make it the whole episode.
+  const offered = [[halves[0], 1, halves[1]], [halves[1], 2, undefined]];
+  assert.deepEqual(await s.listed(), offered);
+  assert.deepEqual(await s.listed(2), [[rest[0], undefined, undefined]]);
+
+  const [first, second] = await s.versions();
+  s.fake.onCall = method => { if (method === 'add') s.account.items.push(cloudItem(9, 'a'.repeat(40), [...halves, ...rest].map((name, i) => [i, name, 2_000_000_000 + i]))); };
+  const file = (id: number) => s.ctx.services.library.file(s.c, id)?.name;
+  assert.equal(file(await s.catalog.resolveVersion(s.c, s.key(1, 1), first!.id)), halves[0]);
+  // A player still holds the ID it was given before the release was in the library.
+  assert.equal(file(await s.catalog.resolveVersion(s.c, s.key(1, 1), first!.nextPart!)), halves[1]);
+  assert.equal(second!.id, first!.nextPart);
+  assert.deepEqual(s.fake.added, ['a'.repeat(40)]);
+  const owned = await s.versions();
+  assert.deepEqual([await s.listed(), owned.map(v => v.availability)], [offered, ['ready', 'ready']]);
+  assert.equal(file(await s.catalog.resolveVersion(s.c, s.key(1, 1), owned[0]!.nextPart!)), halves[1]);
+
+  await matchLibrary(s.ctx, s.now, new AbortController().signal);
+  assert.deepEqual(await s.listed(), offered, 'and the same once the library has matched them');
+});
+
+test('the second half of a double episode can be chosen first', async t => {
+  const files = [vale('S01E01.Part.One'), vale('S01E01.Part.Two'), ...rest];
+  const s = await openDouble(t, { a: files });
+  s.fake.onCall = method => { if (method === 'add') s.account.items.push(cloudItem(9, 'a'.repeat(40), files.map((name, i) => [i, name, 2_000_000_000 - i]))); };
+  const second = (await s.versions()).find(v => v.part === 2);
+  assert.equal(s.ctx.services.library.file(s.c, await s.catalog.resolveVersion(s.c, s.key(1, 1), second!.id))?.name, files[1]);
+});
+
+test('halves that take two episode numbers stay together, and the episode after them keeps its own file', async t => {
+  const files = ['S01E01.The.Lighthouse.Affair.Part.1', 'S01E02.The.Lighthouse.Affair.Part.2', 'S01E03.The.Quiet.Guest', 'S01E04.A.Borrowed.Coat', 'S01E05.Low.Water', 'S01E06.The.Last.Ferry'].map(vale);
+  const s = await openDouble(t, { a: files });
+  assert.deepEqual(await s.listed(), [[files[0], 1, files[1]], [files[1], 2, undefined]]);
+  s.fake.onCall = method => { if (method === 'add') s.account.items.push(cloudItem(9, 'a'.repeat(40), files.map((name, i) => [i, name, 2_000_000_000]))); };
+  assert.equal(await s.play(1, 2), files[2]);
+  assert.deepEqual(await s.listed(), [[files[0], 1, files[1]], [files[1], 2, undefined]], 'the same from the library');
+});
+
+test('a file with the whole double episode comes before any half, even at a lower quality', async t => {
+  const whole = 'Inspector.Vale.S01E01.720p.WEB-DL.H.264-ABC.mkv', lone = vale('S01E01.Pt.2');
+  const halves = [vale('S01E01.PART1'), vale('S01E01.PART2')] as const;
+  const s = await openDouble(t, { a: [lone, ...rest], b: [...halves, ...rest], c: [whole] });
+  assert.deepEqual(await s.listed(), [[whole, undefined, undefined], [halves[0], 1, halves[1]], [halves[1], 2, undefined], [lone, 2, undefined]]);
+  // A quality limit still prefers the whole episode to half of it.
+  const sources = await s.versions();
+  const capped = orderVersions({ sources: sources.map(v => v.part ? { ...v, height: 480 } : v) }, { automatic: true, maxHeight: 480 }).sources;
+  assert.equal(capped[0]?.name, whole);
+  const unsorted = orderVersions({ sources: sources.toReversed() }, {}).sources;
+  assert.deepEqual(unsorted.map(v => v.part), [undefined, 1, 2, 2]);
+});
+
+test('a part number means nothing unless TMDB has one long episode there', async t => {
+  const twice = [vale('S01E01.PART1'), vale('S01E01.PART2'), ...rest];
+  const parts = async (first: Episode | undefined, files: string[]) => (await (await openDouble(t, { a: files }, first)).listed()).map(([, part]) => part);
+  assert.deepEqual(await parts(undefined, twice), [1, 2]);
+  assert.deepEqual(await parts({ name: 'The Lighthouse Affair', runtime: 54 }, twice), [undefined]);
+  assert.deepEqual(await parts({ name: 'The Lighthouse Affair' }, twice), [undefined]);
+  assert.deepEqual(await parts({ name: 'The Lighthouse Affair (1)', runtime: 104 }, twice), [undefined]);
+  for (const name of ['Part 1 & 2', 'Part.1-2', 'Part 1 and Part 2', 'Part 1  2', 'Parts 1 + 2'])
+    assert.deepEqual(await parts(undefined, [vale('S01E01.The.Lighthouse.Affair.' + name), ...rest]), [undefined], name);
+  assert.deepEqual(await parts(undefined, [vale('S01E01.Part.1.of.2'), ...rest]), [1]);
+});
+
+test('halves that a library stores as separate files are linked inside one folder', async t => {
+  const folder = 'Shows/Inspector Vale/Season 1/', other = 'Shows/Other copy/';
+  const s = await openDouble(t, {});
+  const paths = [folder + vale('S01E01.PART1'), folder + vale('S01E01.PART2'), folder + 'Inspector.Vale.S01E01.PART2.720p.WEB-XYZ.mkv', other + vale('S01E01.PART1')];
+  s.account.items.push(...paths.map((path, i) => cloudItem(20 + i, String(i + 1).repeat(40), [[0, path, 2_000_000_000 - i]])));
+  await s.ctx.services.library.sync(s.c, 'interactive');
+  await matchLibrary(s.ctx, s.now, new AbortController().signal);
+  const list = await s.versions(), path = (id?: string) => {
+    const file = list.find(v => v.id === id)?.libraryFileId;
+    return file ? s.ctx.services.library.file(s.c, file)?.path : undefined;
+  };
+  assert.deepEqual(list.map(v => [path(v.id), v.part, path(v.nextPart)]), [
+    [paths[0], 1, paths[1]], [paths[3], 1, undefined], [paths[1], 2, undefined], [paths[2], 2, undefined]]);
+  assert.ok(list.every(v => v.availability === 'ready'));
 });

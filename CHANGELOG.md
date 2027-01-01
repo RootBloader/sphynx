@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Double episodes in two files.** Some releases split an episode that TMDB lists as one, such as a 104-minute season opener, into `S02E01.PART1` & `S02E01.PART2`. Sphynx took the larger file for the whole episode, so the first half could be missing. It now lists both halves, says which part each one is & puts any file with the whole episode first. Playing them one after the other needs an app that reads `nextPart`.
+
 ## [0.6.2] - 2027-01-01
 
 - **Slow sources.** A source gets 20 seconds to answer a search instead of 6.5. An answer that comes after someone stopped waiting is saved, so their next try has it. Until now, it was thrown away & the search began again.

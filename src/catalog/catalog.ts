@@ -3,6 +3,7 @@ import { filterResults, orderSources } from '../extensions/hooks.ts';
 import { knownEpisodes, packLayout, placeEpisodes, reorderedSeasons, titledAs } from './episodePlacement.ts';
 import { broadcastLengths, broadcastNumber, episodeOrder, listedNumber, plainNumber, inventoryMatch, inventoryParams, episodeTitles, matchesEpisode, placeholderNumbers } from './episodeOrder.ts';
 import { specialNumber, specialsFor } from './specials.ts';
+import { isDouble, splitVersions } from './episodeParts.ts';
 import type { CheckAvailability } from './availabilityBatch.ts';
 import { canonicalTitle, dailyTitle, datedLabel } from '../discovery/identity.ts';
 import { matchFile, validReleaseId, withoutPrefix } from '../discovery/match.ts';
@@ -40,10 +41,15 @@ const HOUR = 3600000;
 const MINUTE = 60000;
 // Titles taken per run until each has been checked once. The source's own limit still sets the pace.
 const firstChecksPerRun = 32;
-const sourceId = (c: string, key: PlayKey, m: Pick<Candidate, 'releaseId' | 'libraryFileId'>) =>
+const sourceId = (c: string, key: PlayKey, m: Pick<Candidate, 'releaseId' | 'libraryFileId'>, part = 0) =>
   createHash('sha256')
-    .update(JSON.stringify([c, key, m.releaseId, m.libraryFileId]))
+    .update(JSON.stringify([c, key, m.releaseId, m.libraryFileId, ...(part ? [part] : [])]))
     .digest('hex');
+const fileSourceId = (c: string, key: PlayKey, file: number) =>
+  createHash('sha256').update(JSON.stringify([c, key, 'file', file])).digest('hex');
+/** The part of this release that a version ID stands for, or 0 for the release itself. Undefined if the ID is another version's. */
+const partOf = (c: string, key: PlayKey, releaseId: string, id: string) =>
+  [0, 1, 2, 3, 4].find(part => sourceId(c, key, { releaseId }, part) === id);
 type Result = { imports?: { title: string; releases: Candidate[] }; runtimeMinutes?: number | null; retryAfterSeconds?: number; preparedId?: string; unplaced?: boolean; availability: Availability; sources: Source[] };
 
 // Count provider calls and shared reads against the same interactive deadline.
@@ -791,7 +797,7 @@ export class CatalogService {
         const inspect: InspectPacks | undefined = target && storage && !options.imports ? async (packs, direct) => {
           const eligible = direct.filter(m => m.authorized && m.confidence >= 0.9 && validSpan(m.name)).slice(0, 50);
           const chosen = register ? [...packs, ...eligible.map(m => m.releaseId)]
-            .find(releaseId => sourceId(c, key, {releaseId}) === register) : undefined;
+            .find(releaseId => partOf(c, key, releaseId, register) !== undefined) : undefined;
           check.phase = 'checking';
           inspected = await storage.verify(eligible, signal, background, chosen, lookup, refresh, packs, missMinutes, !!job).catch(() => {
             checkFailed = true;
@@ -824,7 +830,13 @@ export class CatalogService {
           return { availability: 'unknown', sources: [], imports: { title: row.title, releases } };
         }
         check.phase = 'checking';
-        const selected = register ? discovered.find(m => sourceId(c, key, m) === register && !m.libraryFileId) : undefined;
+        const selected = register ? discovered.find(m => !m.libraryFileId && partOf(c, key, m.releaseId, register) !== undefined) : undefined;
+        const part = selected && partOf(c, key, selected.releaseId, register!);
+        // A version chosen before its files were known starts at the first part.
+        const preparedFrom = (list: Source[], releaseId: string) => {
+          const held = list.filter(s => s.libraryFileId && services.library.file(c, s.libraryFileId)?.releases.includes(releaseId));
+          return part ? held.find(s => s.part === part) : held.find(s => s.part === 1) ?? held[0];
+        };
         // A targeted registration can be newer than the last complete listing.
         // Check the individual file's freshness without extending any sibling.
         // A premiere lookup during discovery may have filled in release dates.
@@ -900,9 +912,7 @@ export class CatalogService {
           let misses = 0;
           return await storage.prepare({ releaseId: m.releaseId, key, name: m.name, signal, find: async complete => {
             const updated = await this.sources(c, key, { automatic: true });
-            const prepared = updated.sources.find(
-              (s) => s.libraryFileId && services.library.file(c, s.libraryFileId)?.releases.includes(m.releaseId),
-            );
+            const prepared = preparedFrom(updated.sources, m.releaseId);
             // A partial listing may still grow. Keep polling until the usual
             // deadline, but distinguish an unmatched video from an empty listing.
             unmatched = !prepared && updated.sources.some(s => s.id === register && !s.libraryFileId);
@@ -923,9 +933,7 @@ export class CatalogService {
             formats: hints.hdr,
             audio: hints.audio,
             edition: hints.source,
-            id: createHash('sha256')
-              .update(JSON.stringify([c, key, 'file', f.file_id]))
-              .digest('hex'),
+            id: fileSourceId(c, key, f.file_id),
             libraryFileId: f.file_id,
             name: f.short_name,
             sizeBytes: f.size_bytes,
@@ -936,6 +944,7 @@ export class CatalogService {
           };
         });
         let stale = false;
+        const releaseIds = new Map<string, string>();
         for (const m of matches) {
           if (local.some((f) => f.file_id === m.libraryFileId) || owned.has(m.releaseId)) continue;
           const f = m.libraryFileId ? services.library.file(c, m.libraryFileId) : undefined;
@@ -947,6 +956,7 @@ export class CatalogService {
             continue;
           }
           const hints = parseNameHints(f ? mappedName(f.name) : m.name);
+          releaseIds.set(sourceId(c, key, m), m.releaseId);
           sources.push({
             ...(hints.episodes.length > 1 && !specials ? { episodes: hints.episodes } : {}),
             formats: hints.hdr,
@@ -962,6 +972,14 @@ export class CatalogService {
             availability: f ? 'ready' : 'instant',
           });
         }
+        if (target && !specials && !seasonLengths && isDouble(target, seasonRows)) sources = splitVersions(this.ctx.db, sources, Number(season), {
+          releaseId: s => releaseIds.get(s.id),
+          playable: id => {
+            const f = services.library.file(c, id);
+            return !!f?.downloadPresent && f.syncedAt + f.freshMs > this.now();
+          },
+          id: (s, part, file) => file == null ? sourceId(c, key, { releaseId: releaseIds.get(s.id)! }, part) : fileSourceId(c, key, file),
+        });
         sources.sort((a, b) => Number(!!b.libraryFileId) - Number(!!a.libraryFileId));
         sources = await orderSources(this.ctx.host, key, sources, signal);
         if (libraryOnly && !sources.length) return { availability:'upcoming', sources:[] };
@@ -999,7 +1017,8 @@ export class CatalogService {
           if (wait) result.retryAfterSeconds = wait;
         }
         if (existing) {
-          const prepared = sources.find(s => s.libraryFileId === existing.libraryFileId);
+          const same = sources.find(s => s.libraryFileId === existing.libraryFileId);
+          const prepared = part || same?.part ? preparedFrom(sources, existing.releaseId) : same;
           if (prepared) result.preparedId = prepared.id;
         }
         // Browsing a previously confirmed result is not a new verification.
@@ -1056,8 +1075,11 @@ export class CatalogService {
       for (const source of result.sources) {
         if (source.libraryFileId == null) continue;
         const releases = this.ctx.services.library.file(c, source.libraryFileId)?.releases ?? [];
-        if (releases.some(releaseId => sourceId(c, key, { releaseId }) === id ||
-          sourceId(c, key, { releaseId, libraryFileId: source.libraryFileId! }) === id)) return source.libraryFileId;
+        if (releases.some(releaseId => {
+          const part = partOf(c, key, releaseId, id);
+          return part === (source.part ?? 0) || part === 0 && source.part === 1 ||
+            sourceId(c, key, { releaseId, libraryFileId: source.libraryFileId! }) === id;
+        })) return source.libraryFileId;
       }
       if (result.availability === 'temporary_error')
         throw new ApiError('BUSY');
