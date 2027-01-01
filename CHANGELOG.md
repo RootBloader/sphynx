@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Pages.** Sphynx decides which tabs, genre pages & shelves there are, what's in them & in what order. Movies, TV & each genre fill their shelves from their own titles instead of from what Home shows, so 24 trending movies no longer leave TV without a trending shelf. `GET /v1/catalog` lists them as `pages` & no longer has `collections` or `recentlyAdded`.
+
 ## [0.6.3] - 2027-01-01
 
 - **Double episodes in two files.** Some releases split an episode that TMDB lists as one, such as a 104-minute season opener, into `S02E01.PART1` & `S02E01.PART2`. Sphynx took the larger file for the whole episode, so the first half could be missing. It now lists both halves, says which part each one is & puts any file with the whole episode first. Playing them one after the other needs an app that reads `nextPart`.

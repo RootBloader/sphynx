@@ -29,12 +29,38 @@ export interface ContinueTarget {
   next: boolean;
   displayLabel?: string;
 }
+export interface Shelf {
+  /** Stable, and unique within its page. */
+  id: string;
+  name: string;
+  style: 'posters' | 'wide' | 'ranked';
+  /** Anything but titles is a slot that the app fills, and hides while it's empty. */
+  content: 'titles' | 'continue' | 'watchlist' | 'downloads';
+  keys?: TitleKey[];
+  /** The "hide watched" setting applies. */
+  hidesWatched?: boolean;
+  /** Built from watch history, so a history reset drops it. */
+  personal?: boolean;
+}
+export interface CatalogPage {
+  id: string;
+  name: string;
+  /** The page title, if it isn't the name. */
+  heading?: string;
+  /** An SF Symbol. */
+  icon?: string;
+  group: 'main' | 'genres';
+  /** Every title on the page, in display order. */
+  grid?: TitleKey[];
+  shelves: Shelf[];
+}
 export interface Catalog {
-  recentlyAdded?: TitleKey[];
   spotlight: { day: number; keys: TitleKey[] };
   refresh?: { continueWatchingDays?: number };
   version: number; items: Title[]; removed: TitleKey[];
-  collections: { name: string; keys: TitleKey[]; targets?: ContinueTarget[] }[];
+  /** These two are always complete, even when the items are only what changed. */
+  continueWatching: ContinueTarget[];
+  pages: CatalogPage[];
 }
 export interface Source {
   id: string; name: string; libraryFileId: number|null; availability: Availability;

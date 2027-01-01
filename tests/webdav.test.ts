@@ -81,7 +81,7 @@ test('WebDAV-only PIN pairing, nested discovery, metadata and distinct untouched
   assert.equal((await matchLibrary(ctx, Date.now, AbortSignal.timeout(3000))).matched, 0);
   const catalog = (await api('catalog')).json();
   assert.equal(catalog.items[0].key, 'movie:123');
-  assert.deepEqual(catalog.recentlyAdded, ['movie:123']);
+  assert.deepEqual(catalog.pages[0].shelves.at(-1).keys, ['movie:123']);
   const [video] = reviewLibrary(ctx, { filter:'all', query:'Sintel' }, Date.now()).items;
   assert.equal(video?.source, 'WebDAV');
   assert.equal(video?.reason, 'ready');

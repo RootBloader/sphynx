@@ -269,7 +269,7 @@ Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `m
 | `PUT /account/notifications/inbox` | Collect & acknowledge alerts |
 | `DELETE /account/notifications/device` | Stop alerts on this device |
 | **Browse** | |
-| `GET /catalog` | Available titles & shelves. `?since=VERSION` returns changes |
+| `GET /catalog` | Available titles & the [pages](#pages) that show them. `?since=VERSION` returns only the titles that changed |
 | `GET /content?q=TEXT` | Search titles, people & collections. Includes titles that may be unavailable unless the server hides them |
 | `GET /content?key=KEY` | Details, seasons & playable versions |
 | `GET /content?key=KEY&view=sources` | Playable versions & any active server preparation for a movie or episode |
@@ -293,6 +293,14 @@ Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `m
 ```
 
 Show `userMessage` to the viewer & follow `retryable` & the `Retry-After` header. `VERSION_UNAVAILABLE` means only that version failed, so try another.
+
+### Pages
+
+The catalog lists every tab & genre page in order, each with its shelves & a `grid` of all its titles. Show them as they come. Names, order & contents can change with the server, but a page's `id` & a shelf's `id` within it don't.
+
+A shelf has its titles in `keys`, unless its `content` is `continue`, `watchlist` or `downloads`. Those are always listed. The app fills them from `continueWatching`, the watchlist & the device, & hides them while they're empty. After a history reset, drop `continueWatching` & the shelves marked `personal`.
+
+`pages` & `continueWatching` are always complete, also with `since`.
 
 ### Playback
 

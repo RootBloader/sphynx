@@ -16,7 +16,7 @@ import { FailureBackoff } from './failureBackoff.ts';
 import { EpisodeCoverage } from './episodeCoverage.ts';
 import { matchLibrary, reconcileVerified, resolveDiscoveredFiles, waitingFiles } from './libraryMetadata.ts';
 import { catalogStamp, trackCatalog } from './projection.ts';
-import { shelves, shelfEvidence } from './shelves.ts';
+import { libraryPages, rankLibrary, shelfEvidence } from './shelves.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import { parseNameHints, episodeMarker, numberedFile } from '../media/fileInfo.ts';
 import { activity } from '../admin/events.ts';
@@ -178,6 +178,14 @@ export class CatalogService {
       availability,
     };
   }
+
+  /** A title from this account's catalog, which is ready or playable through a provider. */
+  private formatPublished(row: Published, genres: (row: Row) => string[]): Title {
+    return row.discovery_key
+      ? { ...this.formatItem(row, 'account_access_required', genres), discoveryKey: row.discovery_key, discoveryExpiresAt: row.discovery_until }
+      : this.formatItem(row, 'ready', genres);
+  }
+
   /** A season loaded ahead of a visit must not push the shows someone is really on out of the check order. */
   async episodes(c: string, key: string, s: number, ahead = false) {
     const row = await this.metadata.title(key, true);
@@ -260,9 +268,7 @@ export class CatalogService {
     );
     const genres = this.metadata.genreLookup();
     return {
-      items: rows.map(r => r.discovery_key
-        ? { ...this.formatItem(r, 'account_access_required', genres), discoveryKey: r.discovery_key, discoveryExpiresAt: r.discovery_until }
-        : this.formatItem(r, 'ready', genres)),
+      items: rows.map(r => this.formatPublished(r, genres)),
       people: [],
       page,
       totalPages: Math.min(500, Math.ceil(ids.length / pageSize)),
@@ -422,48 +428,35 @@ export class CatalogService {
     return version;
   }
 
-  catalog(c: string, since = 0, profile = 'default'): Catalog {
-    const db = this.ctx.db;
+  /** Every title this account has been offered, most popular first, and the ones it can play now. */
+  private published(c: string) {
     const version = this.publish(c);
     const snapshot = this.snapshots.get(c)!;
-    const rows = snapshot.rows ??= db.all<Published>(
+    const rows = snapshot.rows ??= this.ctx.db.all<Published>(
       `SELECT t.id,t.title,t.tmdb_id,t.media_type,t.overview,t.year,t.release_date,t.poster_path,
          t.backdrop_path,t.logo_path,t.vote_average,t.vote_count,t.content_rating,t.genres_json,t.trending_rank,
          p.visible,p.revision,p.discovery_key,p.discovery_until,p.first_available_at
        FROM published_titles p JOIN titles t ON t.id=p.title_id
        WHERE p.connection_id=:c ORDER BY t.popularity DESC,t.id`, { c });
-    const changed = since === version ? [] : rows.filter(r => r.revision > since || since > version);
     const visible = snapshot.visible ??= rows.filter(r => r.visible);
+    return { version, rows, visible, evidence: snapshot.evidence };
+  }
+
+  catalog(c: string, since = 0, profile = 'default'): Catalog {
+    const { version, rows, visible, evidence } = this.published(c);
+    const changed = since === version ? [] : rows.filter(r => r.revision > since || since > version);
     const genres = this.metadata.genreLookup();
     // Shared evidence only. Continue Watching and recommendations always use this profile's latest progress.
-
-    const home = shelves(db, c, visible, this.now(), this.externalProviders(c), profile, snapshot.evidence, this.ctx.config.catalog.continueWatchingDays);
-
+    const library = rankLibrary(this.ctx.db, c, visible, this.now(), this.externalProviders(c), profile, evidence,
+      this.ctx.config.catalog.continueWatchingDays);
     return {
       version,
-      spotlight: home.spotlight,
-      recentlyAdded: visible.filter(r => r.first_available_at != null)
-        .sort((a,b) => b.first_available_at! - a.first_available_at! || b.id - a.id)
-        .slice(0,24).map(titleKey),
+      spotlight: library.spotlight,
       refresh: { continueWatchingDays: this.ctx.config.catalog.continueWatchingDays ?? 90 },
-      items: changed
-        .filter((r) => r.visible)
-        .map((r) =>
-          r.discovery_key
-            ? {
-                ...this.formatItem(r, 'account_access_required', genres),
-                discoveryKey: r.discovery_key,
-                discoveryExpiresAt: r.discovery_until,
-              }
-            : this.formatItem(r, 'ready', genres),
-        ),
+      items: changed.filter((r) => r.visible).map((r) => this.formatPublished(r, genres)),
       removed: since ? changed.filter((r) => !r.visible).map(titleKey) : [],
-      collections: [
-        ...home.collections,
-        { name: 'Popular now', keys: visible.slice(0, 20).map(titleKey) },
-        { name: 'Movies', keys: visible.filter((r) => r.media_type === 'movie').map(titleKey) },
-        { name: 'Television', keys: visible.filter((r) => r.media_type === 'tv').map(titleKey) },
-      ].filter((x) => x.keys.length),
+      continueWatching: library.continueWatching,
+      pages: libraryPages(library),
     };
   }
 

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shelves } from '../src/catalog/shelves.ts';
-import type { Row } from '../src/catalog/tmdb.ts';
+import { rankLibrary } from '../src/catalog/shelves.ts';
+import { titleKey, type Row } from '../src/catalog/tmdb.ts';
 import { signIn, testApp } from './helpers.ts';
 
 const now = Date.UTC(2026, 11, 20);
@@ -29,10 +29,10 @@ test('Spotlight mixes trending, well-rated new and personal titles', async t => 
   const watch = (key: string, position: number, completed = 0, hidden = 0, profile = 'default') =>
     db.run(`INSERT INTO playback_progress(connection_id,profile_id,media_key,position_seconds,completed,hidden,watched_at,updated_at)
       VALUES(:c,:profile,:key,:position,:completed,:hidden,:now,:now)`, { c: connectionId, profile, key, position, completed, hidden, now: now - 1000 });
-  const build = (profile = 'default', at = now) => shelves(db, connectionId,
-    db.all<Row>('SELECT * FROM titles ORDER BY popularity DESC,id'), at, [], profile);
+  const build = (profile = 'default', at = now) => rankLibrary(db, connectionId,
+    db.all<Row>('SELECT * FROM titles ORDER BY popularity DESC,id'), at, [], profile).spotlight;
 
-  assert.deepEqual(build(), { collections: [], spotlight: { day, keys: [] } });
+  assert.deepEqual(build(), { day, keys: [] });
   for (let i = 0; i < 8; i++) {
     add(100 + i, { trending_rank: i });
     add(200 + i, { release_date: date(i + 1), vote_average: 8 });
@@ -49,20 +49,19 @@ test('Spotlight mixes trending, well-rated new and personal titles', async t => 
   watch('episode:900:1:1', 1200, 1);
   watch('movie:101', 5);              // Opened by accident.
 
-  const { spotlight, collections } = build();
+  const spotlight = build();
   assert.deepEqual(mix(spotlight), [
     'movie:101', 'movie:200', 'movie:300', 'movie:102', 'movie:201', 'movie:301',
     'movie:103', 'movie:202', 'movie:302', 'movie:104', 'movie:203', 'movie:105',
   ]);
-  assert.equal(collections.some(c => c.name === 'Spotlight'), false);
 
   // The next day starts one title further on.
-  const next = build('default', now + 86400000).spotlight;
+  const next = build('default', now + 86400000);
   assert.equal(next.day, day + 1);
   assert.deepEqual(next.keys, [...spotlight.keys.slice(1), spotlight.keys[0]]);
 
   // Another profile has its own history. Without any, the other sources share the space.
-  assert.deepEqual(mix(build('other').spotlight), [
+  assert.deepEqual(mix(build('other')), [
     'tv:900', 'movie:200', 'movie:100', 'movie:201', 'movie:101', 'movie:202',
     'movie:102', 'movie:203', 'movie:103', 'movie:104', 'movie:204', 'movie:105',
   ]);
@@ -70,7 +69,7 @@ test('Spotlight mixes trending, well-rated new and personal titles', async t => 
   // Titles with a logo lead, and popular titles fill what is left.
   db.exec("UPDATE titles SET trending_rank=NULL; UPDATE titles SET release_date='2001-01-01'");
   db.exec("UPDATE titles SET logo_path=NULL WHERE id=300; DELETE FROM titles WHERE id BETWEEN 304 AND 499");
-  const sparse = mix(build().spotlight);
+  const sparse = mix(build());
   assert.deepEqual(sparse.slice(0, 5), ['movie:301', 'movie:302', 'movie:303', 'movie:300', 'movie:101']);
   assert.equal(sparse.length, 12);
   assert.equal(new Set(sparse).size, 12);
@@ -92,6 +91,6 @@ test('For you weighs taste with rating, popularity and release date', async t =>
   add(7, 10, [18], 1960, 5);                            // Their taste, but old, unpopular and badly rated.
   db.run(`INSERT INTO playback_progress(connection_id,media_key,position_seconds,completed,watched_at,updated_at)
     VALUES(:c,'movie:1',100,1,:now,:now)`, { c: connectionId, now: now - 1000 });
-  const { collections } = shelves(db, connectionId, db.all<Row>('SELECT * FROM titles ORDER BY popularity DESC,id'), now);
-  assert.deepEqual(collections.find(c => c.name === 'For you')?.keys, ['movie:2', 'movie:4', 'movie:3', 'movie:7', 'movie:5']);
+  const { personal } = rankLibrary(db, connectionId, db.all<Row>('SELECT * FROM titles ORDER BY popularity DESC,id'), now);
+  assert.deepEqual(personal.map(titleKey), ['movie:2', 'movie:4', 'movie:3', 'movie:7', 'movie:5']);
 });

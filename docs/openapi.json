@@ -4102,7 +4102,7 @@
     },
     "/v1/catalog": {
       "get": {
-        "summary": "Titles this server can play, with complete current collections",
+        "summary": "Titles this server can play, and the pages that show them",
         "tags": [
           "catalog"
         ],
@@ -4134,18 +4134,12 @@
                     "spotlight",
                     "items",
                     "removed",
-                    "collections"
+                    "continueWatching",
+                    "pages"
                   ],
                   "properties": {
                     "version": {
                       "type": "integer"
-                    },
-                    "recentlyAdded": {
-                      "type": "array",
-                      "items": {
-                        "type": "string",
-                        "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
-                      }
                     },
                     "spotlight": {
                       "type": "object",
@@ -4163,16 +4157,6 @@
                             "type": "string",
                             "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
                           }
-                        }
-                      }
-                    },
-                    "refresh": {
-                      "type": "object",
-                      "properties": {
-                        "continueWatchingDays": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 365
                         }
                       }
                     },
@@ -4298,58 +4282,149 @@
                         "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
                       }
                     },
-                    "collections": {
+                    "refresh": {
+                      "type": "object",
+                      "properties": {
+                        "continueWatchingDays": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 365
+                        }
+                      }
+                    },
+                    "continueWatching": {
                       "type": "array",
                       "items": {
                         "type": "object",
                         "required": [
-                          "name",
-                          "keys"
+                          "key",
+                          "playKey",
+                          "watchedAt",
+                          "next"
                         ],
                         "properties": {
+                          "key": {
+                            "type": "string",
+                            "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
+                          },
+                          "playKey": {
+                            "type": "string",
+                            "pattern": "^(movie:[1-9][0-9]{0,8}|episode:[1-9][0-9]{0,8}:[0-9]{1,4}:[1-9][0-9]{0,4})$"
+                          },
+                          "displayLabel": {
+                            "type": "string"
+                          },
+                          "watchedAt": {
+                            "type": "integer"
+                          },
+                          "next": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "description": "Always complete, also with since."
+                    },
+                    "pages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "group",
+                          "shelves"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "Stable. home is always first."
+                          },
                           "name": {
                             "type": "string"
                           },
-                          "keys": {
+                          "heading": {
+                            "type": "string",
+                            "description": "The title of the page, if it isn’t the name."
+                          },
+                          "icon": {
+                            "type": "string",
+                            "description": "SF Symbol name."
+                          },
+                          "group": {
+                            "type": "string",
+                            "enum": [
+                              "main",
+                              "genres"
+                            ],
+                            "description": "main pages are tabs."
+                          },
+                          "grid": {
                             "type": "array",
                             "items": {
                               "type": "string",
                               "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
-                            }
+                            },
+                            "description": "Every title on the page, in display order."
                           },
-                          "targets": {
+                          "shelves": {
                             "type": "array",
                             "items": {
                               "type": "object",
                               "required": [
-                                "key",
-                                "playKey",
-                                "watchedAt",
-                                "next"
+                                "id",
+                                "name",
+                                "style",
+                                "content"
                               ],
                               "properties": {
-                                "key": {
+                                "id": {
                                   "type": "string",
-                                  "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
+                                  "description": "Stable, and unique within its page."
                                 },
-                                "playKey": {
-                                  "type": "string",
-                                  "pattern": "^(movie:[1-9][0-9]{0,8}|episode:[1-9][0-9]{0,8}:[0-9]{1,4}:[1-9][0-9]{0,4})$"
-                                },
-                                "displayLabel": {
+                                "name": {
                                   "type": "string"
                                 },
-                                "watchedAt": {
-                                  "type": "integer"
+                                "style": {
+                                  "type": "string",
+                                  "enum": [
+                                    "posters",
+                                    "wide",
+                                    "ranked"
+                                  ],
+                                  "description": "ranked numbers its cards."
                                 },
-                                "next": {
-                                  "type": "boolean"
+                                "content": {
+                                  "type": "string",
+                                  "enum": [
+                                    "titles",
+                                    "continue",
+                                    "watchlist",
+                                    "downloads"
+                                  ],
+                                  "description": "Anything but titles is a slot. It is always listed. The app fills it from continueWatching, the watchlist or the device, and hides it while it is empty."
+                                },
+                                "keys": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^(movie|tv):[1-9][0-9]{0,8}$"
+                                  },
+                                  "description": "Only with titles."
+                                },
+                                "hidesWatched": {
+                                  "type": "boolean",
+                                  "description": "A setting that hides watched titles applies to this shelf."
+                                },
+                                "personal": {
+                                  "type": "boolean",
+                                  "description": "Built from watch history. Drop it when the history is reset."
                                 }
                               }
                             }
                           }
                         }
-                      }
+                      },
+                      "description": "Always complete, also with since. In the order to show them."
                     }
                   }
                 }

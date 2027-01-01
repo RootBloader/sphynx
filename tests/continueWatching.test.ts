@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shelves } from '../src/catalog/shelves.ts';
+import { rankLibrary } from '../src/catalog/shelves.ts';
 import type { Row } from '../src/catalog/tmdb.ts';
 import { signIn, testApp } from './helpers.ts';
 
@@ -19,8 +19,8 @@ test('Continue Watching offers the next aired episode, playable or not', async t
   episode(14, date(-1));
   const finish = (n: number, at: number) => db.run(`INSERT INTO playback_progress(connection_id,media_key,position_seconds,completed,watched_at,updated_at)
     VALUES(:c,:key,1200,1,:at,:at)`, { c, key: 'episode:900:1:' + n, at });
-  const upNext = (plays: string[] = []) => shelves(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default',
-    { plays: new Set(plays), ultra: new Set() }).collections.find(s => s.name === 'Continue Watching')?.targets?.map(t => t.playKey);
+  const upNext = (plays: string[] = []) => rankLibrary(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default',
+    { plays: new Set(plays), ultra: new Set() }).continueWatching.map(t => t.playKey);
 
   finish(12, now - 1000);
   // A missing episode that has aired keeps the show here. Opening it checks for a source again.
@@ -31,10 +31,10 @@ test('Continue Watching offers the next aired episode, playable or not', async t
   finish(13, now - 900);
   finish(14, now - 800);
   episode(15, date(7));
-  assert.equal(upNext(), undefined);
+  assert.deepEqual(upNext(), []);
   // An episode without an air date is shown only once it can be played.
   db.run(`UPDATE episodes SET air_date=NULL WHERE episode_number=15`);
-  assert.equal(upNext(), undefined);
+  assert.deepEqual(upNext(), []);
   assert.deepEqual(upNext(['episode:900:1:15']), ['episode:900:1:15']);
 });
 
@@ -48,8 +48,8 @@ test('Continue Watching passes over an entry TMDB marks as a duplicate', async t
   const upNext = (n: number, at: number) => {
     db.run(`INSERT INTO playback_progress(connection_id,media_key,position_seconds,completed,watched_at,updated_at)
       VALUES(:c,:key,1200,1,:at,:at)`, { c, key: 'episode:900:1:' + n, at });
-    return shelves(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default', { plays: new Set(), ultra: new Set() })
-      .collections.find(s => s.name === 'Continue Watching')?.targets?.map(t => t.playKey);
+    return rankLibrary(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default', { plays: new Set(), ultra: new Set() })
+      .continueWatching.map(t => t.playKey);
   };
   assert.deepEqual(upNext(1, now - 1000), ['episode:900:1:3']);
   // An episode with its own air date is real, whatever it's called.
@@ -79,8 +79,8 @@ test('Continue Watching follows a replay in episode order', async t => {
     for (const n of episodes) { report(season, n, 20); report(season, n, length, { completed: true }); }
   };
   const target = () => {
-    const found = shelves(db, c, db.all<Row>('SELECT * FROM titles WHERE id=:show', { show }), now, [], 'default',
-      { plays: new Set(), ultra: new Set() }).collections.find(s => s.name === 'Continue Watching')?.targets?.[0];
+    const found = rankLibrary(db, c, db.all<Row>('SELECT * FROM titles WHERE id=:show', { show }), now, [], 'default',
+      { plays: new Set(), ultra: new Set() }).continueWatching[0];
     return found && found.playKey.split(':').slice(2).join(':') + (found.next ? ' next' : ' resume');
   };
 
@@ -158,8 +158,8 @@ test('marks keep a place in Continue Watching, and a rewatch goes through what w
       durationSeconds: length, watchedAt: ++clock, completed, hidden: false });
   };
   const is = (expected: string | undefined, message: string) => {
-    const found = shelves(db, c, db.all<Row>('SELECT * FROM titles WHERE id=:show', { show }), now, [], 'default',
-      { plays: new Set(), ultra: new Set() }).collections.find(s => s.name === 'Continue Watching')?.targets?.[0];
+    const found = rankLibrary(db, c, db.all<Row>('SELECT * FROM titles WHERE id=:show', { show }), now, [], 'default',
+      { plays: new Set(), ultra: new Set() }).continueWatching[0];
     assert.equal(found && found.playKey.split(':').slice(2).join(':') + (found.next ? ' next' : ' resume'), expected, message);
   };
   // Partway through the fourth episode of season 3.
@@ -383,17 +383,17 @@ test('a removal from Continue Watching ends with newer viewing', async t => {
   let clock = now - 86400000;
   const report = (n: number, positionSeconds: number, rest = {}) => ctx.services.progress.apply(c, {
     mediaKey: 'episode:900:1:' + n, positionSeconds, durationSeconds: 2700, watchedAt: clock += 40 * 60_000, ...rest });
-  const targets = () => shelves(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default',
-    { plays: new Set(), ultra: new Set() }).collections.find(s => s.name === 'Continue Watching')?.targets?.map(t => t.playKey);
+  const targets = () => rankLibrary(db, c, db.all<Row>('SELECT * FROM titles'), now, [], 'default',
+    { plays: new Set(), ultra: new Set() }).continueWatching.map(t => t.playKey);
 
   report(3, 900, { stopped: true });
   report(3, 900, { hidden: true });
-  assert.equal(targets(), undefined);
+  assert.deepEqual(targets(), []);
   report(2, 2700, { completed: true });
   assert.deepEqual(targets(), ['episode:900:1:3']);
   // Removing the suggestion hides the episode it came from.
   report(2, 2700, { completed: true, hidden: true });
-  assert.equal(targets(), undefined);
+  assert.deepEqual(targets(), []);
 });
 
 test('a removed show returns when its next episode is marked as unplayed', async t => {
@@ -410,16 +410,16 @@ test('a removed show returns when its next episode is marked as unplayed', async
     const payload = { updates: [{ mediaKey: 'episode:900:' + key, positionSeconds, durationSeconds: 2700, watchedAt: clock, hidden: false, ...rest }] };
     assert.equal((await app.inject({ method: 'POST', url: '/v1/progress', headers, payload })).statusCode, 200);
   };
-  const upNext = () => shelves(db, c, db.all<Row>('SELECT * FROM titles'), clock, [], 'default', { plays: new Set(), ultra: new Set() })
-    .collections.find(s => s.name === 'Continue Watching')?.targets?.map(target => target.playKey.slice(12));
+  const upNext = () => rankLibrary(db, c, db.all<Row>('SELECT * FROM titles'), clock, [], 'default', { plays: new Set(), ultra: new Set() })
+    .continueWatching.map(target => target.playKey.slice(12));
 
   await send('1:2', 2700, { completed: true });
   for (const key of ['2:1', '2:2']) await send(key, 0, { completed: true });
   assert.deepEqual(upNext(), ['3:1']);
   await send('1:2', 2700, { completed: true, hidden: true });
-  assert.deepEqual(upNext() ?? [], []);
+  assert.deepEqual(upNext(), []);
   for (const key of ['1:1', '3:2']) await send(key, 0, { completed: false });
-  assert.deepEqual(upNext() ?? [], [], 'another episode');
+  assert.deepEqual(upNext(), [], 'another episode');
   await send('3:1', 0, { completed: false });
   assert.deepEqual(upNext(), ['3:1'], 'the next one');
 });

@@ -4,7 +4,7 @@ import { ApiError } from '../errors.ts';
 import type { FastifyInstance } from 'fastify';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { Type as T } from 'typebox';
-import { preparationStates, states, type PlayKey, type Preparation } from '../../contracts.ts';
+import { preparationStates, states, type PlayKey, type Preparation, type Title } from '../../contracts.ts';
 import type { AppContext } from '../../app.ts';
 import { requireSession, authOf } from '../middleware/auth.ts';
 import { PlayKeySchema as play, ProfileHeaders, AudioLanguage, errors, nullableInt, nullableString } from '../schemas/common.ts';
@@ -17,6 +17,11 @@ const availability = T.String({ enum: [...new Set(states.map(publicState))] });
 
 function publicItem<T extends { availability: typeof states[number] }>(item: T) {
   return { ...item, availability: publicState(item.availability) };
+}
+
+/** An item from the catalog itself, which can have an end to its availability. */
+function catalogItem({ discoveryKey, discoveryExpiresAt, ...item }: Title) {
+  return { ...publicItem(item), availableUntil: discoveryExpiresAt };
 }
 
 function versions(result: Awaited<ReturnType<CatalogService['sources']>>, prefs: VersionPreferences, preparation?: Preparation) {
@@ -135,17 +140,34 @@ const detail = T.Object({
   cast: T.Array(credit),
   crew: T.Array(credit),
 });
+const continueTarget = T.Object({ key, playKey: play, displayLabel:T.Optional(T.String()), watchedAt: T.Integer(), next: T.Boolean() });
+const shelf = T.Object({
+  id: T.String({ description: 'Stable, and unique within its page.' }),
+  name: T.String(),
+  style: T.String({ enum: ['posters', 'wide', 'ranked'], description: 'ranked numbers its cards.' }),
+  content: T.String({ enum: ['titles', 'continue', 'watchlist', 'downloads'],
+    description: 'Anything but titles is a slot. It is always listed. The app fills it from continueWatching, the watchlist or the device, and hides it while it is empty.' }),
+  keys: T.Optional(T.Array(key, { description: 'Only with titles.' })),
+  hidesWatched: T.Optional(T.Boolean({ description: 'A setting that hides watched titles applies to this shelf.' })),
+  personal: T.Optional(T.Boolean({ description: 'Built from watch history. Drop it when the history is reset.' })),
+});
+const page = T.Object({
+  id: T.String({ description: 'Stable. home is always first.' }),
+  name: T.String(),
+  heading: T.Optional(T.String({ description: 'The title of the page, if it isn’t the name.' })),
+  icon: T.Optional(T.String({ description: 'SF Symbol name.' })),
+  group: T.String({ enum: ['main', 'genres'], description: 'main pages are tabs.' }),
+  grid: T.Optional(T.Array(key, { description: 'Every title on the page, in display order.' })),
+  shelves: T.Array(shelf),
+});
 const catalog = T.Object({
   version: T.Integer(),
-  recentlyAdded: T.Optional(T.Array(key)),
   spotlight: T.Object({ day: T.Integer(), keys: T.Array(key) }),
-  refresh: T.Optional(T.Object({ continueWatchingDays: T.Optional(T.Integer({ minimum: 1, maximum: 365 })) })),
   items,
   removed: T.Array(key),
-  collections: T.Array(T.Object({
-    name: T.String(), keys: T.Array(key),
-    targets: T.Optional(T.Array(T.Object({ key, playKey: play, displayLabel:T.Optional(T.String()), watchedAt: T.Integer(), next: T.Boolean() }))),
-  })),
+  refresh: T.Optional(T.Object({ continueWatchingDays: T.Optional(T.Integer({ minimum: 1, maximum: 365 })) })),
+  continueWatching: T.Array(continueTarget, { description: 'Always complete, also with since.' }),
+  pages: T.Array(page, { description: 'Always complete, also with since. In the order to show them.' }),
 });
 const schema = <S extends T.TSchema>(summary: string, success: S, conditional = false) => ({
   summary,
@@ -162,18 +184,13 @@ export async function catalogRoutes(server: FastifyInstance, ctx: AppContext, se
     {
       preHandler,
       schema: {
-        ...schema('Titles this server can play, with complete current collections', catalog, true),
+        ...schema('Titles this server can play, and the pages that show them', catalog, true),
         querystring: T.Object({ since: T.Optional(T.Integer({ minimum: 0 })) }),
       },
     },
     async (req) => {
       const result = service.catalog(authOf(req).connectionId, req.query.since, authOf(req).profileId);
-      return {
-        ...result,
-        items: result.items.map(({ discoveryKey, discoveryExpiresAt, ...item }) => ({
-          ...publicItem(item), availableUntil: discoveryExpiresAt,
-        })),
-      };
+      return { ...result, items: result.items.map(catalogItem) };
     },
   );
   app.get(

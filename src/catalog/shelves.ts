@@ -3,11 +3,14 @@ import { lastPlayed, latestPlay, queueActivity, successor, watchingWindow } from
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import type { Database } from '../database/db.ts';
 import { titleKey, type Row } from './tmdb.ts';
-import type { Catalog, ContinueTarget, PlayKey, TitleKey } from '../contracts.ts';
+import type { Catalog, CatalogPage, ContinueTarget, PlayKey, Shelf, TitleKey } from '../contracts.ts';
 import { parseNameHints } from '../media/fileInfo.ts';
 
-export const SHELF_MINIMUM = 5;
+// A shelf with only a few titles looks unfinished.
+const shelfMinimum = 5;
+const shelfSize = 24;
 
+type Listed = Row & { first_available_at?: number | null };
 type History = Row & { lengths: string | null; key: PlayKey; completed: number; watched_at: number; position_seconds: number; hidden: number; active_at: number };
 
 // Title-level membership is insufficient evidence for an episode or a 4K edition.
@@ -73,15 +76,25 @@ function pickSpotlight(now: number, trending: Row[], fresh: Row[], personal: Row
   return { day, keys: [...keys.slice(start), ...keys.slice(0, start)] };
 }
 
+const genreIDs = (r: Row): number[] => JSON.parse(r.genres_json ?? '[]');
+
 // Rank by taste first, then by how good, popular and recent a title is. `visible` is in popularity order.
-function recommend(visible: Row[], started: Set<TitleKey>, taste: (r: Row) => number, now: number) {
+function recommend<R extends Row>(
+  visible: R[],
+  leaveOut: ReadonlySet<TitleKey>,
+  genres: (r: R) => number[],
+  weight: (genre: number) => number,
+  now: number,
+) {
   // TMDB's popularity scales differ across media types, so compare places within each.
   const places = new Map<number, number>();
   const counts = { movie: 0, tv: 0 };
   for (const r of visible) places.set(r.id, counts[r.media_type]++);
+  // Divide by the number of genres, or titles tagged with everything would always win.
+  const taste = (list: number[]) => list.length ? list.reduce((sum, g) => sum + weight(g), 0) / Math.sqrt(list.length) : 0;
   const candidates = visible
-    .filter((r) => !started.has(titleKey(r)))
-    .map((r) => ({ r, taste: taste(r) }))
+    .filter((r) => !leaveOut.has(titleKey(r)))
+    .map((r) => ({ r, taste: taste(genres(r)) }))
     .filter((x) => x.taste > 0);
   const strongest = candidates.reduce((most, x) => Math.max(most, x.taste), 0);
   const score = ({ r, taste }: (typeof candidates)[number]) => {
@@ -99,59 +112,11 @@ function recommend(visible: Row[], started: Set<TitleKey>, taste: (r: Row) => nu
     .map((x) => x.r);
 }
 
-// Build every shelf from the same verified membership, even for a sparse client delta.
-export function shelves(
-  db: Database,
-  c: string,
-  visible: Row[],
-  now: number,
-  providers: string[] = [],
-  profile = 'default',
-  prepared?: ReturnType<typeof shelfEvidence>,
-  continuingDays = 90,
-): Pick<Catalog, 'collections' | 'spotlight'> {
-  if (!visible.length) return { collections: [], spotlight: pickSpotlight(now, [], [], [], []) };
-  const rows: Catalog['collections'] = [];
-  const genres = new Map<number, number[]>();
-  const shown = new Set<number>();
-  // A shelf with only a few titles looks unfinished. Continue Watching and the spotlight have their own rules.
-  const add = (name: string, list: Row[], diversify = false) => {
-    // Keep ranked lists in order. Spread genre and recommendation slots across unseen titles first.
-    if (diversify && visible.length > 24) {
-      list = [...list.filter((r) => !shown.has(r.id)), ...list.filter((r) => shown.has(r.id))];
-    }
-    const selected = list.slice(0, 24);
-    if (selected.length < SHELF_MINIMUM) return;
-    selected.forEach((r) => shown.add(r.id));
-    rows.push({ name, keys: selected.map(titleKey) });
-  };
-  const recent = db.all<History>(
-    `WITH recent AS (
-       SELECT t.*,o.lengths,p.media_key AS key,p.completed,p.watched_at,${lastPlayed} AS active_at,p.position_seconds,p.hidden,
-          row_number() OVER(PARTITION BY t.id ORDER BY ${latestPlay}) AS priority
-       FROM playback_progress p JOIN titles t ON
-        t.media_type=CASE WHEN p.media_key LIKE 'movie:%' THEN 'movie' ELSE 'tv' END
-        AND t.tmdb_id=CAST(substr(p.media_key,instr(p.media_key,':')+1) AS INTEGER)
-        AND ((t.media_type='movie' AND p.media_key='movie:'||t.tmdb_id)
-          OR (t.media_type='tv' AND p.media_key LIKE 'episode:'||t.tmdb_id||':%'))
-       LEFT JOIN episode_orders o ON o.title_id=t.id AND o.expires_at>:now
-       WHERE p.connection_id=:c AND p.profile_id=:profile AND ${queueActivity}
-     ) SELECT * FROM recent WHERE priority=1 AND hidden=0 AND (position_seconds>=10 OR completed=1) ORDER BY watched_at DESC,id`,
-    { c, profile, now },
-  );
-  const history = recent.filter(r => r.position_seconds >= 60 || r.completed).slice(0, 40);
-  for (const r of [...history, ...visible]) {
-    genres.set(r.id, JSON.parse(r.genres_json ?? '[]'));
-  }
-  const date = (time: number) => new Date(time).toISOString().slice(0, 10);
-  const today = date(now),
-    since = date(now - 180 * 86400000);
-  const { plays, ultra } = prepared ?? shelfEvidence(db, c, now, providers);
-  const byID = new Map(visible.map((r) => [r.id, r]));
+/** What to go on with, latest first. `recent` has the last play of each title. */
+function continueTargets(db: Database, c: string, profile: string, recent: History[], plays: Set<string>, today: string) {
   const targets: ContinueTarget[] = [];
   const resetTimes = new Map<PlayKey, number>();
   for (const r of recent) {
-    if (r.active_at <= now - watchingWindow(continuingDays) || !byID.has(r.id)) continue;
     const key = titleKey(r);
     const display = (playKey:PlayKey) => {
       if (!r.lengths || playKey.split(':')[2] !== '1') return {};
@@ -175,15 +140,56 @@ export function shelves(
     const rank = (target: ContinueTarget) => resetTimes.get(target.playKey) ?? target.watchedAt;
     targets.sort((a, b) => rank(b) - rank(a));
   }
-  if (targets.length) rows.push({ name: 'Continue Watching', keys: targets.map(t => t.key), targets });
+  return targets;
+}
+
+type Library = ReturnType<typeof rankLibrary>;
+
+/**
+ * Everything the pages pick from, for one profile. Each list is ranked once, over the whole
+ * library even if the app only asked for changes. A page then keeps its own titles of it.
+ * `visible` is in popularity order.
+ */
+export function rankLibrary(
+  db: Database,
+  c: string,
+  visible: Listed[],
+  now: number,
+  providers: string[] = [],
+  profile = 'default',
+  prepared?: ReturnType<typeof shelfEvidence>,
+  continuingDays = 90,
+) {
+  const recent = db.all<History>(
+    `WITH recent AS (
+       SELECT t.*,o.lengths,p.media_key AS key,p.completed,p.watched_at,${lastPlayed} AS active_at,p.position_seconds,p.hidden,
+          row_number() OVER(PARTITION BY t.id ORDER BY ${latestPlay}) AS priority
+       FROM playback_progress p JOIN titles t ON
+        t.media_type=CASE WHEN p.media_key LIKE 'movie:%' THEN 'movie' ELSE 'tv' END
+        AND t.tmdb_id=CAST(substr(p.media_key,instr(p.media_key,':')+1) AS INTEGER)
+        AND ((t.media_type='movie' AND p.media_key='movie:'||t.tmdb_id)
+          OR (t.media_type='tv' AND p.media_key LIKE 'episode:'||t.tmdb_id||':%'))
+       LEFT JOIN episode_orders o ON o.title_id=t.id AND o.expires_at>:now
+       WHERE p.connection_id=:c AND p.profile_id=:profile AND ${queueActivity}
+     ) SELECT * FROM recent WHERE priority=1 AND hidden=0 AND (position_seconds>=10 OR completed=1) ORDER BY watched_at DESC,id`,
+    { c, profile, now },
+  );
+  const history = recent.filter(r => r.position_seconds >= 60 || r.completed).slice(0, 40);
+  const genres = new Map([...history, ...visible].map((r) => [r.id, genreIDs(r)]));
+  const date = (time: number) => new Date(time).toISOString().slice(0, 10);
+  const today = date(now),
+    since = date(now - 180 * 86400000);
+  const { plays, ultra } = prepared ?? shelfEvidence(db, c, now, providers);
+  const listed = new Set(visible.map((r) => r.id));
+  const continueWatching = continueTargets(db, c, profile,
+    recent.filter(r => r.active_at > now - watchingWindow(continuingDays) && listed.has(r.id)), plays, today);
+
   const released = visible
     .filter((r) => r.release_date && r.release_date >= since && r.release_date <= today)
     .sort((a, b) => b.release_date!.localeCompare(a.release_date!));
-  add('New releases', released);
   const trending = visible
     .filter((r) => r.trending_rank != null)
     .sort((a, b) => a.trending_rank! - b.trending_rank!);
-  add('Trending this week', trending);
   const weights = new Map<number, number>();
   history.forEach((r, i) => genres.get(r.id)!.forEach((g) => weights.set(g, (weights.get(g) ?? 0) + 1 / (1 + i))));
   // Unlike `history`, this has no limit and includes titles removed from Continue Watching.
@@ -195,65 +201,160 @@ export function shelves(
       { c, profile },
     ).map((r) => r.key),
   );
-  const unseen = visible.filter((r) => !started.has(titleKey(r)));
-  const similar = (score: (g: number) => number) =>
-    unseen
-      .map((r) => ({ r, score: genres.get(r.id)!.reduce((s, g) => s + score(g), 0) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((x) => x.r);
-  // Divide by the number of genres, or titles tagged with everything would always win.
-  const personal = recommend(visible, started, (r) => {
-    const list = genres.get(r.id)!;
-    return list.length ? list.reduce((sum, g) => sum + (weights.get(g) ?? 0), 0) / Math.sqrt(list.length) : 0;
-  }, now);
-  add('For you', personal);
-
+  const unwatched = (r: Row) => !started.has(titleKey(r));
+  const unseen = visible.filter(unwatched);
+  const personal = recommend(visible, started, (r) => genres.get(r.id)!, (g) => weights.get(g) ?? 0, now);
   const rated = visible
     .filter((r) => (r.vote_count ?? 0) >= 100 && (r.vote_average ?? 0) > 0)
     .sort((a, b) => b.vote_average! - a.vote_average! || b.vote_count! - a.vote_count!);
-  add(
-    'Top rated movies',
-    rated.filter((r) => r.media_type === 'movie'),
-  );
-  add(
-    'Top rated series',
-    rated.filter((r) => r.media_type === 'tv'),
-  );
-
-  for (const h of history.slice(0, 5)) {
-    const liked = new Set(genres.get(h.id));
-    const picks = similar((g) => (liked.has(g) ? 1 : 0));
-    if (picks.length >= SHELF_MINIMUM) {
-      add('Because you watched ' + h.title, picks, true);
-      break;
-    }
-  }
-  add(
-    '4K movies',
-    visible.filter((r) => ultra.has(titleKey(r))),
-    true,
-  );
-  const quieter = new Set(visible.slice(Math.floor(visible.length / 2)).map((r) => r.id));
-  add(
-    'Hidden gems',
-    rated.filter((r) => quieter.has(r.id) && r.vote_average! >= 7 && !started.has(titleKey(r))),
-    true,
-  );
-  const groups = db
-    .all<{ genre_id: number; name: string }>('SELECT * FROM genre_names')
-    .map((g) => ({ name: g.name, items: visible.filter((r) => genres.get(r.id)!.includes(g.genre_id)) }));
-  for (const group of groups
-    .sort((a, b) => b.items.length - a.items.length)
-    .filter((g) => g.items.length >= SHELF_MINIMUM)
-    .slice(0, 12))
-    add(group.name, group.items, true);
-
-  const unwatched = (r: Row) => !started.has(titleKey(r));
   const liked = (r: Row) => (r.vote_average ?? 0) >= 6.5 && (r.vote_count ?? 0) >= 50;
   return {
-    collections: rows,
-    spotlight: pickSpotlight(now, trending.filter(unwatched), released.filter((r) => unwatched(r) && liked(r)),
-      personal, unseen),
+    profile,
+    continueWatching,
+    spotlight: pickSpotlight(now, trending.filter(unwatched), released.filter((r) => unwatched(r) && liked(r)), personal, unseen),
+    popular: visible,
+    recent: visible
+      .filter((r) => r.first_available_at != null)
+      .sort((a, b) => b.first_available_at! - a.first_available_at! || b.id - a.id),
+    released,
+    trending,
+    personal,
+    topMovies: rated.filter((r) => r.media_type === 'movie'),
+    topSeries: rated.filter((r) => r.media_type === 'tv'),
+    acclaimed: rated.filter((r) => r.vote_average! >= 7 && unwatched(r)),
+    ultra: visible.filter((r) => ultra.has(titleKey(r))),
+    /** The last few titles watched, each with the unseen ones that share its genres. */
+    because: history.slice(0, 5).map((watched) => {
+      const own = new Set(genres.get(watched.id));
+      return { title: watched.title, similar: () => unseen
+        .map((r) => ({ r, score: genres.get(r.id)!.filter((g) => own.has(g)).length }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.r) };
+    }),
+    genres: db.all<{ genre_id: number; name: string }>('SELECT * FROM genre_names')
+      .map((g) => ({ id: `genre:${g.genre_id}` as const, name: g.name, titles: visible.filter((r) => genres.get(r.id)!.includes(g.genre_id)) })),
   };
+}
+
+/** The titles a page is about, most popular first. */
+function scope(titles: Row[]) {
+  const own = new Set(titles);
+  return { titles, keep: (list: Row[]) => list.filter((r) => own.has(r)) };
+}
+type Scope = ReturnType<typeof scope>;
+
+type ShelfID = 'downloads' | 'continue' | 'watchlist' | 'recent' | 'new' | 'trending' | 'for-you' | 'because' | 'top-10'
+  | 'top-movies' | 'top-series' | '4k' | 'hidden-gems' | 'popular' | 'genres' | 'available';
+
+interface Definition extends Pick<Shelf, 'hidesWatched' | 'personal'> {
+  /** `shelves` can find a better one. */
+  name: string;
+  style?: Shelf['style'];
+  /** A place for what only the app has. The server says where it goes. */
+  slot?: Exclude<Shelf['content'], 'titles'>;
+  /** Lead with titles the page hasn't shown yet. Ranked lists stay in order instead. */
+  spread?: true;
+  least?: number;
+  most?: number;
+  titles?: (library: Library, page: Scope) => Row[];
+  /** In place of `titles`, for a shelf named after what it finds, or for several shelves. */
+  shelves?: (library: Library, page: Scope) => { id?: string; name?: string; titles: Row[] }[];
+}
+
+// Any of these works on any page. It gets the page's own titles out of the whole library's.
+const definitions: Record<ShelfID, Definition> = {
+  downloads: { name: 'Downloads', slot: 'downloads' },
+  continue: { name: 'Continue Watching', slot: 'continue', style: 'wide' },
+  watchlist: { name: 'My Watchlist', slot: 'watchlist' },
+  recent: { name: 'Recently added', hidesWatched: true, titles: (library) => library.recent },
+  new: { name: 'New releases', titles: (library) => library.released },
+  trending: { name: 'Trending this week', titles: (library) => library.trending },
+  'for-you': { name: 'For you', personal: true, titles: (library) => library.personal },
+  because: {
+    name: 'Because you watched', personal: true, spread: true,
+    shelves: (library, page) => {
+      for (const { title, similar } of library.because) {
+        const titles = page.keep(similar());
+        if (titles.length >= shelfMinimum) return [{ name: 'Because you watched ' + title, titles }];
+      }
+      return [];
+    },
+  },
+  'top-10': {
+    name: 'Top 10 by popularity', style: 'ranked', least: 10, most: 10,
+    shelves: (_, { titles }) => {
+      const kinds = new Set(titles.map((r) => r.media_type));
+      return [{ titles, ...(kinds.size === 1 && { name: `Top 10 ${kinds.has('tv') ? 'series' : 'movies'} by popularity` }) }];
+    },
+  },
+  'top-movies': { name: 'Top rated movies', titles: (library) => library.topMovies },
+  'top-series': { name: 'Top rated series', titles: (library) => library.topSeries },
+  '4k': { name: '4K movies', spread: true, titles: (library) => library.ultra },
+  'hidden-gems': {
+    name: 'Hidden gems', personal: true, spread: true,
+    titles: (library, page) => {
+      const quieter = new Set(page.titles.slice(Math.floor(page.titles.length / 2)));
+      return library.acclaimed.filter((r) => quieter.has(r));
+    },
+  },
+  popular: { name: 'Popular now', titles: (library) => library.popular },
+  genres: {
+    name: 'Genres', spread: true,
+    shelves: (library, page) => library.genres
+      .map((genre) => ({ ...genre, titles: page.keep(genre.titles) }))
+      .sort((a, b) => b.titles.length - a.titles.length)
+      .slice(0, 12),
+  },
+  available: { name: 'Available now', least: 1, titles: (library) => library.popular },
+};
+
+const lineups = {
+  home: ['downloads', 'continue', 'watchlist', 'new', 'trending', 'for-you', 'top-movies', 'top-series', 'because', '4k',
+    'hidden-gems', 'genres', 'popular'],
+  movies: ['top-10', 'new', 'trending', 'for-you', 'top-movies', '4k', 'hidden-gems'],
+  tv: ['top-10', 'new', 'trending', 'for-you', 'top-series', 'hidden-gems'],
+  genre: ['trending', 'new', 'top-movies', 'top-series', 'for-you'],
+} satisfies Record<string, ShelfID[]>;
+
+/** Which shelves a kind of page has, in order. Every profile has the same ones for now. */
+function lineup(_profile: string, page: keyof typeof lineups): ShelfID[] {
+  return lineups[page];
+}
+
+/** The shelves with these IDs for a page with these titles. Those with too few titles are left out. */
+export function buildShelves(library: Library, pageTitles: Row[], ids: ShelfID[]): Shelf[] {
+  const page = scope(pageTitles);
+  const shown = new Set<Row>();
+  return ids.flatMap((id): Shelf[] => {
+    const { name, style = 'posters', slot, spread, least = shelfMinimum, most = shelfSize, titles, shelves, hidesWatched, personal } = definitions[id];
+    if (slot) return [{ id, name, style, content: slot }];
+    const found = shelves?.(library, page) ?? [{ titles: page.keep(titles!(library, page)) }];
+    return found.flatMap((own) => {
+      const ordered = spread && page.titles.length > shelfSize
+        ? [...own.titles.filter((r) => !shown.has(r)), ...own.titles.filter((r) => shown.has(r))] : own.titles;
+      const selected = ordered.slice(0, most);
+      if (selected.length < least) return [];
+      for (const r of selected) shown.add(r);
+      return [{ id: own.id ?? id, name: own.name ?? name, style, content: 'titles', keys: selected.map(titleKey),
+        ...(hidesWatched && { hidesWatched }), ...(personal && { personal }) }];
+    });
+  });
+}
+
+/** Every page of the app in order: Home, the other tabs, then a page per genre. */
+export function libraryPages(library: Library): CatalogPage[] {
+  const build = (kind: keyof typeof lineups, titles: Row[], about: Pick<CatalogPage, 'id' | 'name' | 'heading' | 'icon'>): CatalogPage[] =>
+    titles.length ? [{ ...about, group: kind === 'genre' ? 'genres' : 'main', grid: titles.map(titleKey),
+      shelves: buildShelves(library, titles, lineup(library.profile, kind)) }] : [];
+  const home = buildShelves(library, library.popular, lineup(library.profile, 'home'));
+  // A library too small for any shelf still gets one.
+  if (!home.some((shelf) => shelf.content === 'titles')) home.push(...buildShelves(library, library.popular, ['available']));
+  return [
+    { id: 'home', name: 'Home', group: 'main', shelves: home },
+    ...build('movies', library.popular.filter((r) => r.media_type === 'movie'), { id: 'movies', name: 'Movies', icon: 'film' }),
+    ...build('tv', library.popular.filter((r) => r.media_type === 'tv'), { id: 'tv', name: 'TV', heading: 'Television', icon: 'tv' }),
+    ...library.genres.toSorted((a, b) => a.name.localeCompare(b.name, 'en'))
+      .flatMap(({ id, name, titles }) => build('genre', titles, { id, name })),
+  ];
 }
