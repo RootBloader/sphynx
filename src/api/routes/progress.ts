@@ -17,6 +17,7 @@ const ProgressRecord = Type.Object({
   watchedAt: Type.Integer(),
   updatedAt: Type.Integer(),
   version: Type.Integer(),
+  rewatch: Type.Boolean({ description: 'Played again after it was finished' }),
 });
 
 const FinishRule = Type.Object({ fraction: Type.Number(), minSeconds: Type.Number(), maxSeconds: Type.Number() });
@@ -31,6 +32,7 @@ const ProgressUpdate = Type.Object(
     stopped: Type.Optional(Type.Boolean({ description: 'Playback explicitly closed at this position' })),
     throughEpisode: Type.Optional(Type.Integer({ minimum: 1, maximum: 99999, description: 'Last episode in a confirmed combined file' })),
     hidden: Type.Optional(Type.Boolean({ description: 'true removes it from Continue Watching' })),
+    rewatch: Type.Optional(Type.Boolean({ description: 'true when the device knows it was finished or marked as played before this' })),
     finishWindowSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 86400,
       description: 'How close to the end this device keeps a paused player alive. Without it, a player that goes quiet is never taken for lost' })),
   },

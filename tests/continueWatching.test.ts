@@ -289,6 +289,83 @@ test('marks keep a place in Continue Watching, and a rewatch goes through what w
     is('2:1 next', `then the rest of season 1, ${how}`);
   }
 
+  // Marks leave a removed show alone, whichever episode they're on.
+  for (const mine of [[2], all]) for (const completed of [true, false]) {
+    start();
+    report(1, 1, 900, { stopped: true });
+    report(1, 2, 900, { stopped: true });
+    report(1, 2, 900, { hidden: true });
+    mark(1, mine, completed);
+    is(undefined, `removed, then marked as ${completed ? 'played' : 'unplayed'}`);
+    online(1, 3);
+    is('1:4 next', 'and back once something plays');
+  }
+  start();
+  mark(1, [1], true);
+  report(1, 1, 0, { completed: true, hidden: true });
+  mark(1, [2], true);
+  is(undefined, 'a removed show that was only ever marked');
+
+  start(97);
+  report(1, 2, 900);
+  clock = now - 86400000;
+  mark(1, [2], true);
+  is(undefined, 'the episode someone left 97 days ago marked as played');
+
+  // Removing a suggestion is no viewing.
+  start();
+  online(1, 1, 2, 3, 4, 5, 6);
+  mark(2, all, true);
+  const viewings = progress.history(c, 500).length;
+  report(1, 6, length, { completed: true, hidden: true });
+  assert.equal(progress.history(c, 500).length, viewings);
+  assert.equal(progress.list(c, { mediaKeys: [`episode:${show}:1:6`], limit: 1 }).records[0]!.rewatch, false);
+
+  // One file with episodes 1 and 2, which a second viewing doesn't offer again.
+  start();
+  for (const time of ['once', 'twice']) {
+    report(1, 1, 20, { throughEpisode: 2 });
+    report(1, 1, length - 5, { throughEpisode: 2 });
+    report(1, 1, length, { completed: true, throughEpisode: 2, watchedAt: clock += 5000 });
+    is('1:3 next', `a combined file watched ${time}`);
+  }
+
+  // Leaving in the credits finishes an episode, also when only that report arrives.
+  start();
+  for (const season of [1, 2]) mark(season, all, true);
+  report(1, 1, length - 60, { stopped: true });
+  is('1:2 next', 'a marked series from the start, left in the credits without a connection');
+
+  // Going back to the opening doesn't end a rewatch.
+  report(1, 2, 20);
+  report(1, 2, 3);
+  online(1, 2);
+  is('1:3 next', 'the next one, started over');
+
+  // Marked, then played before the device connected. Only the viewing arrives.
+  start();
+  mark(1, [2, 3, 4, 5, 6], true);
+  report(1, 1, length, { completed: true, stopped: true, rewatch: true });
+  is('1:2 next', 'season 1 marked, then started over without a connection');
+  mark(1, [1], false);
+  online(1, 1);
+  is('2:1 next', 'and watched from scratch');
+
+  // Marking an episode as unplayed partway through a rewatch ends it.
+  start();
+  mark(1, all, true);
+  report(1, 1, 900, { stopped: true });
+  mark(1, [1], false);
+  online(1, 1);
+  is('2:1 next', 'season 1 marked, then its first episode watched from scratch');
+
+  start();
+  mark(1, all, true);
+  mark(1, all, false);
+  mark(2, all, true);
+  online(1, ...all);
+  is('3:1 next', 'season 1 marked by mistake before it was watched');
+
   third();
   const earlier = clock - 100 * minute;
   report(3, 5, 900);
@@ -317,4 +394,32 @@ test('a removal from Continue Watching ends with newer viewing', async t => {
   // Removing the suggestion hides the episode it came from.
   report(2, 2700, { completed: true, hidden: true });
   assert.equal(targets(), undefined);
+});
+
+test('a removed show returns when its next episode is marked as unplayed', async t => {
+  let clock = now;
+  const { db, ctx, app } = await testApp(t, { now: () => clock });
+  const { connectionId: c, headers } = signIn(ctx);
+  db.run(`INSERT INTO titles(id,tmdb_id,media_type,title) VALUES(1,900,'tv','Show')`);
+  for (const season of [1, 2, 3]) {
+    db.run('INSERT INTO seasons(id,title_id,season_number,episode_count,episodes_at) VALUES(:season,1,:season,2,1)', { season });
+    for (const n of [1, 2]) db.run(`INSERT INTO episodes(title_id,season_id,season_number,episode_number,air_date) VALUES(1,:season,:season,:n,'2020-01-01')`, { season, n });
+  }
+  const send = async (key: string, positionSeconds: number, rest: object = {}) => {
+    clock += 60000;
+    const payload = { updates: [{ mediaKey: 'episode:900:' + key, positionSeconds, durationSeconds: 2700, watchedAt: clock, hidden: false, ...rest }] };
+    assert.equal((await app.inject({ method: 'POST', url: '/v1/progress', headers, payload })).statusCode, 200);
+  };
+  const upNext = () => shelves(db, c, db.all<Row>('SELECT * FROM titles'), clock, [], 'default', { plays: new Set(), ultra: new Set() })
+    .collections.find(s => s.name === 'Continue Watching')?.targets?.map(target => target.playKey.slice(12));
+
+  await send('1:2', 2700, { completed: true });
+  for (const key of ['2:1', '2:2']) await send(key, 0, { completed: true });
+  assert.deepEqual(upNext(), ['3:1']);
+  await send('1:2', 2700, { completed: true, hidden: true });
+  assert.deepEqual(upNext() ?? [], []);
+  for (const key of ['1:1', '3:2']) await send(key, 0, { completed: false });
+  assert.deepEqual(upNext() ?? [], [], 'another episode');
+  await send('3:1', 0, { completed: false });
+  assert.deepEqual(upNext(), ['3:1'], 'the next one');
 });

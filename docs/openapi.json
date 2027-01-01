@@ -3545,7 +3545,8 @@
                           "hidden",
                           "watchedAt",
                           "updatedAt",
-                          "version"
+                          "version",
+                          "rewatch"
                         ],
                         "properties": {
                           "mediaKey": {
@@ -3578,6 +3579,10 @@
                           },
                           "version": {
                             "type": "integer"
+                          },
+                          "rewatch": {
+                            "type": "boolean",
+                            "description": "Played again after it was finished"
                           }
                         }
                       }
@@ -3751,6 +3756,10 @@
                           "type": "boolean",
                           "description": "true removes it from Continue Watching"
                         },
+                        "rewatch": {
+                          "type": "boolean",
+                          "description": "true when the device knows it was finished or marked as played before this"
+                        },
                         "finishWindowSeconds": {
                           "type": "integer",
                           "minimum": 0,
@@ -3822,7 +3831,8 @@
                               "hidden",
                               "watchedAt",
                               "updatedAt",
-                              "version"
+                              "version",
+                              "rewatch"
                             ],
                             "properties": {
                               "mediaKey": {
@@ -3855,6 +3865,10 @@
                               },
                               "version": {
                                 "type": "integer"
+                              },
+                              "rewatch": {
+                                "type": "boolean",
+                                "description": "Played again after it was finished"
                               }
                             }
                           }

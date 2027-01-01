@@ -24,7 +24,7 @@ test('a database from before the current schema is refused and left alone', t =>
 
 test('a server with stored data keeps its devices, files and history when it starts again', async t => {
   const { dir, db } = fileDb(t);
-  assert.deepEqual(migrate(db).applied, [36, 37, 38]);
+  assert.deepEqual(migrate(db).applied, [36, 37, 38, 39]);
 
   const master = randomBytes(32), key = 'server-key-' + randomBytes(8).toString('hex'), password = randomBytes(12).toString('hex');
   const root = 'https://dav.example.test/media/', film = 'Sintel.2010.mkv', releaseId = 'a'.repeat(40);
@@ -113,4 +113,24 @@ test('a server with stored data keeps its devices, files and history when it sta
   store.write({ ...opened, integrations: opened.integrations.filter(i => i.id !== 'webdav') });
   assert.deepEqual(db.all<{ id: number }>('SELECT id FROM library_files ORDER BY id').map(f => f.id), [21]);
   assert.deepEqual(history(), kept[0]);
+});
+
+test('the upgrade works out from the history which episodes were played again', t => {
+  const { db } = fileDb(t);
+  migrate(db);
+  db.exec(`ALTER TABLE playback_progress DROP COLUMN rewatch;
+    INSERT INTO connections(id,library_synced_at,created_at,updated_at) VALUES('c',1,1,1)`);
+  const episodes: [position: number, completed: number, finishes: number, rewatch: number][] = [
+    [2700, 1, 1, 0], [2700, 1, 2, 1], // finished once & twice
+    [900, 0, 0, 0], [900, 0, 1, 1], // partway through the first time & the second
+    [0, 1, 1, 0], [0, 0, 1, 0], // only marked
+  ];
+  for (const [i, [position, completed, finishes]] of episodes.entries()) {
+    const key = 'episode:900:1:' + (i + 1);
+    db.run(`INSERT INTO playback_progress(connection_id,media_key,position_seconds,completed,watched_at,updated_at)
+      VALUES('c',:key,:position,:completed,5,5)`, { key, position, completed });
+    for (let n = 0; n < finishes; n++) db.run("INSERT INTO watch_history(connection_id,media_key,watched_at,completed) VALUES('c',:key,:n,1)", { key, n });
+  }
+  db.exec(readFileSync('migrations/039_rewatch.sql', 'utf8'));
+  assert.deepEqual(db.all<{ rewatch: number }>('SELECT rewatch FROM playback_progress ORDER BY media_key').map(r => r.rewatch), episodes.map(e => e[3]));
 });

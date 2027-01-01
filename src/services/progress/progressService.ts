@@ -11,6 +11,8 @@ export interface ProgressInput {
   stopped?: boolean | undefined;
   throughEpisode?: number | undefined;
   hidden?: boolean | undefined;
+  /** A device that was offline sends one update for a mark and the viewing after it. */
+  rewatch?: boolean | undefined;
   /** How much of the finish window this device keeps a paused player alive in. */
   finishWindowSeconds?: number | undefined;
 }
@@ -24,6 +26,7 @@ export interface ProgressRecord {
   watchedAt: number;
   updatedAt: number;
   version: number;
+  rewatch: boolean;
 }
 
 interface ProgressRow {
@@ -37,6 +40,8 @@ interface ProgressRow {
   version: number;
   /** When it was last played. Marking it as played leaves this alone, and as unplayed clears it. */
   played_at: number | null;
+  /** Played again after it was finished. */
+  rewatch: number;
 }
 
 const MEDIA_KEY = /^(movie:\d{1,9}|episode:\d{1,9}:\d{1,4}:\d{1,5})$/;
@@ -73,6 +78,7 @@ function toRecord(r: ProgressRow): ProgressRecord {
     watchedAt: r.watched_at,
     updatedAt: r.updated_at,
     version: r.version,
+    rewatch: r.rewatch === 1,
   };
 }
 
@@ -250,31 +256,38 @@ export class ProgressService {
         return { applied: false, record: toRecord(existing) };
       }
       this.lastUpdatedAt = updatedAt;
-      const hidden = input.hidden ?? (existing ? existing.hidden === 1 && !completed : false);
       // Marking an episode sends position zero. Playing it always gets past the first 10 seconds.
       const played = position >= 10;
+      // Only playing something brings it back after a removal.
+      const hidden = input.hidden === true ||
+        (existing?.hidden === 1 && (!played || (input.hidden === undefined && !completed)));
+      // An offline rewatch arrives as one stop on top of the last. Credits that play on don't.
+      const again = played && !hidden && (input.completed === true || input.stopped === true) &&
+        watchedAt - (existing?.watched_at ?? 0) > SAME_VIEWING_MS;
+      const unmarked = position === 0 && !completed;
+      const rewatch = unmarked ? 0 : played && input.rewatch ? 1
+        : existing?.completed !== 1 ? existing?.rewatch ?? 0 : !completed || again ? 1 : existing.rewatch;
       const due = watched && !completed && !hidden ? this.now() + IDLE_MS : null;
       const row = this.db.get<ProgressRow>(
         `INSERT INTO playback_progress (connection_id, profile_id, media_key, position_seconds, duration_seconds, completed,
-            hidden, watched_at, updated_at, version, finish_due_at, through_episode, played_at)
-         VALUES (:c, :profile, :k, :p, :d, :done, :hidden, :w, :u, 1, :due, :through, :played)
+            hidden, watched_at, updated_at, version, finish_due_at, through_episode, played_at, rewatch)
+         VALUES (:c, :profile, :k, :p, :d, :done, :hidden, :w, :u, 1, :due, :through, :played, :rewatch)
          ON CONFLICT (connection_id, profile_id, media_key) DO UPDATE SET
            position_seconds = excluded.position_seconds,
            duration_seconds = COALESCE(excluded.duration_seconds, playback_progress.duration_seconds),
            completed = excluded.completed, hidden = excluded.hidden,
            finish_due_at = excluded.finish_due_at, through_episode = excluded.through_episode,
            watched_at = excluded.watched_at, updated_at = excluded.updated_at,
-           played_at = CASE WHEN excluded.played_at IS NULL AND excluded.completed=1
+           played_at = CASE WHEN excluded.played_at IS NULL AND (excluded.completed=1 OR excluded.hidden=1)
              THEN playback_progress.played_at ELSE excluded.played_at END,
+           rewatch = excluded.rewatch,
            version = playback_progress.version + 1
          RETURNING *`,
         { profile, c: connectionId, k: input.mediaKey, p: position, d: duration, done: completed, hidden, w: watchedAt,
-          u: updatedAt, due, through: input.throughEpisode, played: played ? watchedAt : null },
+          u: updatedAt, due, through: input.throughEpisode, played: played ? watchedAt : null, rewatch },
       )!;
-      if (completed && existing?.completed !== 1) this.removeFinishedTitle(profile, connectionId, input.mediaKey, watchedAt);
-      // An offline rewatch arrives as one finish on top of the last. Credits that play on don't.
-      const again = input.completed === true && played && watchedAt - (existing?.watched_at ?? 0) > SAME_VIEWING_MS;
       if (completed && (existing?.completed !== 1 || again)) {
+        this.removeFinishedTitle(profile, connectionId, input.mediaKey, watchedAt);
         // Another device partway through the same item can undo a completion between two
         // reports of one ending. That is still a single viewing. A mark adds one only to an
         // episode that was played since it was last finished, or never finished.
@@ -284,8 +297,9 @@ export class ProgressService {
              WHERE connection_id=:c AND profile_id=:profile AND media_key=:k AND watched_at>:since)`,
           { profile, c: connectionId, k: input.mediaKey, w: watchedAt, since: (played ? watchedAt : existing?.played_at ?? 0) - SAME_VIEWING_MS },
         );
-        if (input.throughEpisode) this.completeSpan(connectionId, profile, input.mediaKey, watchedAt, input.throughEpisode);
       }
+      // The rest of a combined file follows every report, or a rewatch would offer it next.
+      if (completed && input.throughEpisode) this.completeSpan(connectionId, profile, input.mediaKey, watchedAt, input.throughEpisode);
       // During a hiatus there may be no aired episode for the alert worker to inspect.
       // Extend the watch on meaningful activity, without writing every ten-second checkpoint.
       const day = 86_400_000;

@@ -1,5 +1,5 @@
 import { seasonLabel } from './episodeOrder.ts';
-import { latestPlay, queueActivity, successor, watchingWindow } from './continuation.ts';
+import { lastPlayed, latestPlay, queueActivity, successor, watchingWindow } from './continuation.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import type { Database } from '../database/db.ts';
 import { titleKey, type Row } from './tmdb.ts';
@@ -8,7 +8,7 @@ import { parseNameHints } from '../media/fileInfo.ts';
 
 export const SHELF_MINIMUM = 5;
 
-type History = Row & { lengths: string | null; key: PlayKey; completed: number; watched_at: number; position_seconds: number; hidden: number };
+type History = Row & { lengths: string | null; key: PlayKey; completed: number; watched_at: number; position_seconds: number; hidden: number; active_at: number };
 
 // Title-level membership is insufficient evidence for an episode or a 4K edition.
 // Match only current verified files or authorized, still-cached provider results.
@@ -127,7 +127,7 @@ export function shelves(
   };
   const recent = db.all<History>(
     `WITH recent AS (
-       SELECT t.*,o.lengths,p.media_key AS key,p.completed,p.watched_at,p.position_seconds,p.hidden,
+       SELECT t.*,o.lengths,p.media_key AS key,p.completed,p.watched_at,${lastPlayed} AS active_at,p.position_seconds,p.hidden,
           row_number() OVER(PARTITION BY t.id ORDER BY ${latestPlay}) AS priority
        FROM playback_progress p JOIN titles t ON
         t.media_type=CASE WHEN p.media_key LIKE 'movie:%' THEN 'movie' ELSE 'tv' END
@@ -151,7 +151,7 @@ export function shelves(
   const targets: ContinueTarget[] = [];
   const resetTimes = new Map<PlayKey, number>();
   for (const r of recent) {
-    if (r.watched_at <= now - watchingWindow(continuingDays) || !byID.has(r.id)) continue;
+    if (r.active_at <= now - watchingWindow(continuingDays) || !byID.has(r.id)) continue;
     const key = titleKey(r);
     const display = (playKey:PlayKey) => {
       if (!r.lengths || playKey.split(':')[2] !== '1') return {};

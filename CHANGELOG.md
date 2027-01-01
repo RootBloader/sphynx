@@ -6,7 +6,8 @@ What changes in each version of Sphynx, newest first.
 
 - **Double episodes in two files.** Some releases split an episode that TMDB lists as one, such as a 104-minute season opener, into `S02E01.PART1` & `S02E01.PART2`. Sphynx took the larger file for the whole episode, so the first half could be missing. It now lists both halves, says which part each one is & puts any file with the whole episode first. Playing them one after the other needs an app that reads `nextPart`.
 - **Marking episodes.** Marking an episode or season as played or unplayed no longer moves the show in Continue Watching. Marking season 1 while you were on S3E4 could send you to S2E1. Now it moves on only when you mark the episode you're on, & it passes over what you marked. The app has to send marks at position 0.
-- **Rewatching.** Continue Watching no longer skips a season you've seen when you get to it from an earlier one. An episode you rewatched offline counts too, once the device syncs.
+- **Removed shows.** Marking an episode of a show you removed from Continue Watching no longer brings it back. Neither does marking one in a show you last played more than 90 days ago. Playing it does.
+- **Rewatching.** Continue Watching no longer skips a season you've seen when you get to it from an earlier one. An episode you rewatched offline counts too, once the device syncs, even if you left during its credits. Rewatching a file with two episodes goes on to the one after them.
 
 ## [0.6.2] - 2027-01-01
 

@@ -1098,7 +1098,7 @@ export class CatalogService {
   async checkSuccessor(c: string, tmdb: number, profile: string): Promise<number | undefined> {
     const db = this.ctx.db;
     const anchor = seriesAnchor(db, c, profile, tmdb);
-    if (!anchor?.completed || anchor.watched_at <= this.now() - watchingWindow(this.ctx.config.catalog.continueWatchingDays)) return;
+    if (!anchor?.completed || anchor.active_at <= this.now() - watchingWindow(this.ctx.config.catalog.continueWatchingDays)) return;
     const row = db.get<Row>("SELECT * FROM titles WHERE media_type='tv' AND tmdb_id=:tmdb", { tmdb });
     if (!row) return;
     const now = this.now();
