@@ -264,6 +264,7 @@ export async function buildApp(options: BuildOptions): Promise<{ app: FastifyIns
 
   const polls = new LongPoll();
   app.addHook('preClose', async () => polls.close());
+  app.addHook('onClose', async () => discovery.close());
   await app.register(async (scope) => {
     await liveRoutes(scope, ctx, catalog, polls, now);
     browseResponses(scope);

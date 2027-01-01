@@ -191,6 +191,7 @@ This deletes your settings, people & watch history. Your videos stay where they 
 | Catro says the server's certificate changed | The server was set up again without its backup, or something else is answering at that address. Find out which. If the server is yours, sign out in Catro & sign in again. Signing out deletes that device's downloads & any progress it hasn't sent. |
 | Nobody can sign in with a PIN | Someone entered five wrong PINs. Wait 25 minutes. |
 | A video is missing | Under **Sources**, follow the link to review unrecognized videos. It shows why each file wasn't matched. Clear names work best: `Movie (2020).mkv` or `Show (2020) S01E02.mkv`. |
+| A title is unavailable, then plays on the next try | Its source took more than 12 seconds to answer, or 6.5 with a backup. Sphynx kept the answer for the next try. `./sphynx activity` names the source & its time. |
 | New videos take too long to appear | Open the library under **Sources** & choose **Scan now**, or shorten its interval. |
 | Someone forgot their PIN | Set a new one under **People**. Their devices must sign in again. |
 | You forgot the administrator password | Run `./sphynx password`, or with Docker, `docker compose exec sphynx sphynx password`. The server can keep running. |

@@ -6,8 +6,7 @@ export class Coalescer<K, V> {
   // A refresh replaces an ordinary lookup for subsequent readers. Count
   // superseded work against the concurrency limit until it actually finishes.
   run(key: K, fn: () => Promise<V>, refresh = false): Promise<V> {
-    const existing = this.inflight.get(key);
-    if (existing && (!refresh || existing.refresh)) return existing.promise;
+    if (this.joins(key, refresh)) return this.inflight.get(key)!.promise;
     const promise = fn().finally(() => {
       this.active--;
       if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
@@ -17,9 +16,25 @@ export class Coalescer<K, V> {
     return promise;
   }
 
+  /** Whether `run` would share work that has already started. */
+  joins(key: K, refresh = false): boolean {
+    const existing = this.inflight.get(key);
+    return !!existing && (!refresh || existing.refresh);
+  }
+
   get size(): number {
     return this.active;
   }
+}
+
+/** Wait for shared work until `signal` fires. The work itself goes on, and its failure is handled here. */
+export function waitFor<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const leave = () => reject(signal.reason);
+    if (signal.aborted) leave();
+    else signal.addEventListener('abort', leave, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+  });
 }
 
 /** Small in-memory cache with a per-entry lifetime and a size cap (oldest entry evicted). */

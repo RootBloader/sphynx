@@ -1,4 +1,5 @@
-import { Budget } from '../../sdk/src/limiter.ts';
+import { ExtensionError } from '../../sdk/src/errors.ts';
+import { ANSWER_MS, Budget, SEARCH_WAIT_MS } from '../../sdk/src/limiter.ts';
 import type { DiscoveryQuery as WireQuery } from '../../sdk/src/protocol.ts';
 import type { ContentSourceProvider, DiscoveryOptions, DiscoveryQuery } from '../contracts.ts';
 import { pickReleases } from '../discovery/labels.ts';
@@ -6,6 +7,9 @@ import { integrationRevision } from '../management.ts';
 import type { ExtensionHost } from './host.ts';
 import type { ActiveIntegration } from './mirror.ts';
 import { releases } from './validate.ts';
+
+/** The search ends first, by its signal. This only catches a call without one. */
+const CALL_MS = SEARCH_WAIT_MS + ANSWER_MS + 5000;
 
 /**
  * Finders in the administrator's order, and which of them are backups. Something always has
@@ -47,7 +51,7 @@ export function discoverySource(
   async function search(q: DiscoveryQuery, query: WireQuery) {
     const { priority, followUp, signal } = q;
     const send = async () => {
-      const answer = await host.call('discovery.search', id, { query, priority, ...(followUp && { followUp }) }, { signal });
+      const answer = await host.call('discovery.search', id, { query, priority, ...(followUp && { followUp }) }, { signal, timeoutMs: CALL_MS });
       if (Number.isFinite(answer?.waitedMs)) q.onWaited?.(answer.waitedMs!);
       return pickReleases(releases(answer, discovery.namespace), q, id);
     };
@@ -70,7 +74,11 @@ export function discoverySource(
     },
     async search(q) {
       const [type, , season, episode] = q.key.split(':');
-      const imdbId = imdb ? await resolveImdb?.(q.key, q.signal) : undefined;
+      const imdbId = imdb ? await resolveImdb?.(q.key, q.signal).catch(() => {
+        q.signal?.throwIfAborted();
+        // TMDB didn't answer, so this source was never asked. That says nothing about it.
+        throw new ExtensionError('busy', 'The IMDb ID could not be looked up');
+      }) : undefined;
       // Without the ID this source uses there is nothing to ask.
       if (imdb && !imdbId) return [];
       const [s, e] = q.lookup ?? [Number(season), Number(episode)];
@@ -87,12 +95,15 @@ export function discoverySource(
     }),
   };
   const revision = integrationRevision(config) + (discovery.namespace ? ':' + discovery.namespace : '');
+  let known = '';
   return {
     provider, slots: () => host.limitsItself(id) ? host.backgroundSlots(id) : older.backgroundSlots(),
     // A local file can change without its settings changing.
     revision: discovery.revision ? async () => {
       const answer = await host.call('discovery.revision', id, {}, { timeoutMs: 3000 }).catch(() => undefined);
-      return revision + ':' + String(answer?.revision ?? '').slice(0, 500);
+      // Without an answer nothing is known to have changed, so what was found before still counts.
+      if (answer) known = String(answer.revision ?? '').slice(0, 500);
+      return revision + ':' + known;
     } : revision,
   };
 }

@@ -105,6 +105,8 @@ The [NAS import example](extension_examples/nas-import/) copies your own videos 
 
 The first discovery source is the primary. When someone opens a title, backups are searched if earlier sources found nothing playable; background checks for watchlisted titles use them too, unless you turn off **Use this backup for watchlist scanning**.
 
+A slow source gets 6.5 seconds while a backup can still be asked or another source has found something, & 12 seconds when there's nothing else. If its answer arrives later, up to 20 seconds after the search began, Sphynx saves it, & the next try has it at once.
+
 A source gets up to 60 requests a minute unless its extension sets another limit. If the source has a **Requests per minute** field, match it to the rate your service allows.
 
 ### Configuration
@@ -240,7 +242,7 @@ Every field is documented in [manifest.ts](sdk/src/manifest.ts), [extension.ts](
 - Return a direct HTTPS link the player can open by itself.
 - Throw if a listing is incomplete. An empty listing means the library is empty, & its titles disappear.
 - Keep each file's `ref` stable, because watch history depends on it.
-- Throw `ExtensionError` with a reason such as `auth` or `rate_limit`, which sets the wording & retry time.
+- Pass `ctx.signal` to every request & let errors through. The SDK turns an HTTP 401 or 429 into the reason that sets the wording & retry time. Throw an `ExtensionError` where your service means something else.
 
 To test without a server, use `connectExtension` from `@sphynx/extension-sdk/testing`. To work in a project of your own, see the [SDK guide](sdk/README.md).
 

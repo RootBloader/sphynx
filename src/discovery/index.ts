@@ -12,8 +12,8 @@ import type {
   DiscoveryQuery,
 } from '../contracts.ts';
 import { alternateSearch, canonicalTitle, datedLabel, endsInYear, specialSearch } from './identity.ts';
-import { Coalescer, TtlCache } from '../utils/coalesce.ts';
-import { SEARCH_WAIT_MS } from '../../sdk/src/limiter.ts';
+import { Coalescer, TtlCache, waitFor } from '../utils/coalesce.ts';
+import { ANSWER_MS, SEARCH_WAIT_MS } from '../../sdk/src/limiter.ts';
 import { libraryProvider } from './providers.ts';
 import { coordinates, fileNumber } from '../catalog/episodeOrder.ts';
 import { packFiles } from './packFiles.ts';
@@ -35,13 +35,41 @@ interface Entry {
   lastSuccess: number | null;
 }
 
-type RegistryOptions = DiscoveryOptions & { timing?: Schedule };
+/** How long sources may take, in milliseconds. */
+export interface Waits {
+  /** How long a person waits for a slow source while another one can be asked or has found something. */
+  soon: number;
+  /** How long they wait when there is nothing else. Checking what was found has to fit in the same request. */
+  last: number;
+  /** How long a source gets to answer. What comes after the person stopped waiting is saved for their next try. */
+  answer: number;
+}
+const WAITS: Waits = { soon: 6500, last: 12_000, answer: ANSWER_MS };
 
-/** How long a source may take to answer. */
-const RESPONSE_MS = 6500;
+interface Patience {
+  /** Fires when it's time to go on without the sources that haven't answered. */
+  over: AbortSignal;
+  /** The same for a search someone already waited for. It holds nobody up once there is something to play. */
+  overdue: AbortSignal;
+  found(): void;
+  done(): void;
+}
+
+/** An answer nobody waited for counts as fresh this long, so trying again doesn't repeat the search. */
+const lateAnswerMs = 60_000;
+
+type RegistryOptions = DiscoveryOptions & { timing?: Schedule; waits?: Waits };
 
 /** Our own limit held the request back, which says nothing about the provider. */
 const unsent = (error: unknown) => (error as { reason?: unknown } | undefined)?.reason === 'busy';
+
+/** What the log and the dashboard say about a failed search. Never the message itself. */
+function problem(error: unknown, late: boolean): string {
+  const { status, reason, message } = error as { status?: number; reason?: string; message?: string };
+  return reason === 'auth' ? 'login refused' : status ? 'HTTP ' + status
+    : late || /\btimed out\b/i.test(message ?? '') ? 'timed out'
+    : reason === 'invalid_response' ? 'unexpected response' : 'couldn’t be reached';
+}
 
 /** A backup's answer this recent still counts as fresh for an alert, so it isn't asked twice in a row. */
 const recentAnswerMs = 10 * 60_000;
@@ -55,12 +83,42 @@ export class Registry implements DiscoveryEngine {
 
   private readonly listings = new Coalescer<string, Map<string,ProviderResult[]>>();
   private readonly dated: TtlCache<string, Map<string,ProviderResult[]>>;
+  private readonly waits: Waits;
+  private readonly closing = new AbortController();
+  /** Searches still running although someone stopped waiting, and the pause each one caused, if any. */
+  private readonly late = new Map<string, number>();
+  private readonly lateAnswers: TtlCache<string, true>;
 
   constructor(options: RegistryOptions) {
+    this.waits = options.waits ?? WAITS;
     this.positiveLifetimeMs = schedule(options.timing).availabilityMinutes * 60_000;
     this.db = options.db;
     this.now = options.now ?? Date.now;
     this.dated = new TtlCache(16, this.now);
+    this.lateAnswers = new TtlCache(256, this.now);
+  }
+
+  /** Stop searches nobody is waiting for. */
+  close() { this.closing.abort(new Error('Closed')); }
+
+  /** After a failure, leave the source alone for a second, then twice as long each time up to a minute. */
+  private holdOff(e: Entry, penalty = 0, counted = false) {
+    if (!counted) e.failures++;
+    e.retryAt = Math.max(e.retryAt, this.now() + Math.max(penalty, Math.min(60_000, 1000 * 2 ** Math.min(6, Math.max(0, e.failures - 1)))));
+  }
+
+  /** How long a person waits for sources that are slow. */
+  private patience(): Patience {
+    const over = new AbortController(), overdue = new AbortController();
+    const { soon, last } = this.waits, spare = this.backups() > 0;
+    const stop = () => { over.abort(); overdue.abort(); };
+    let found = false, late = false;
+    const timers = [setTimeout(() => { late = true; if (spare || found) stop(); }, soon), setTimeout(stop, last)];
+    return {
+      over: over.signal, overdue: overdue.signal,
+      found() { found = true; overdue.abort(); if (late) stop(); },
+      done() { timers.forEach(clearTimeout); },
+    };
   }
 
   register(provider: ContentSourceProvider, ttlMs: number, { revision = '1', slots = () => Infinity, backup = false, watchlist = false }:
@@ -174,7 +232,7 @@ export class Registry implements DiscoveryEngine {
   async test(id: string) {
     const e = this.entries.get(id);
     if (!e) throw Error('Disabled');
-    const signal = AbortSignal.timeout(RESPONSE_MS);
+    const signal = AbortSignal.timeout(this.waits.answer);
     const start = this.now();
     try {
       if (e.provider.test) await e.provider.test(signal);
@@ -251,18 +309,24 @@ export class Registry implements DiscoveryEngine {
     // Backups take part in every lookup with what they already found, and are contacted only when it's their turn.
     const turn = q.backups ?? 0;
     let backup = 0;
-    const groups = await Promise.all(entries.map(async e => {
-      if (!e.backup) return this.search(e, turn ? { ...q, refresh: false } : q, leadsToCheck, recheck);
-      const position = q.priority === 'interactive' || e.watchlist ? ++backup : Infinity, asked = position <= turn;
-      const found = await this.search(e, { ...q, known: q.known || !asked, refresh: q.refresh && position === turn }, leadsToCheck, recheck);
-      // Another title may have taken the last search, or the backup didn't answer.
-      if (!found && asked) q.onUnanswered?.();
-      return found ?? (asked || q.known ? null : []);
-    }));
-    q.signal?.throwIfAborted();
     // Keep the provider cache independent of the caller. Only eligible versions
     // should compete for a place in the combined list.
     const eligible = (item: Candidate) => item.libraryFileId != null || !q.acceptsRelease || q.acceptsRelease(item.releaseId);
+    const patience = q.priority === 'interactive' && !q.known ? this.patience() : undefined;
+    const ask = async (e: Entry, query: DiscoveryQuery, again: boolean) => {
+      const found = await this.search(e, query, leadsToCheck, recheck, patience, again);
+      if (found?.some(r => r.authorized && r.confidence >= 0.9 && eligible(r))) patience?.found();
+      return found;
+    };
+    const groups = await Promise.all(entries.map(async e => {
+      if (!e.backup) return ask(e, turn ? { ...q, refresh: false } : q, turn > 0);
+      const position = q.priority === 'interactive' || e.watchlist ? ++backup : Infinity, asked = position <= turn;
+      const found = await ask(e, { ...q, known: q.known || !asked, refresh: q.refresh && position === turn }, position < turn);
+      // Another title may have taken the last search, or the backup didn't answer.
+      if (!found && asked) q.onUnanswered?.();
+      return found ?? (asked || q.known ? null : []);
+    })).finally(() => patience?.done());
+    q.signal?.throwIfAborted();
     let results = merge(groups.flatMap(g => g ?? []).filter(eligible));
     // A single storage batch must cover both direct releases and pack leads.
     if (inspect && leadsToCheck.size) {
@@ -276,7 +340,7 @@ export class Registry implements DiscoveryEngine {
     return results;
   }
 
-  private async search(e: Entry, q: DiscoveryQuery, leadsToCheck: Set<string>, recheck: Array<() => Candidate[]>): Promise<Candidate[] | null> {
+  private async search(e: Entry, q: DiscoveryQuery, leadsToCheck: Set<string>, recheck: Array<() => Candidate[]>, patience?: Patience, again = false): Promise<Candidate[] | null> {
     const id = e.provider.id;
     const source = typeof e.revision === 'string' ? e.revision : await e.revision();
     const revision = createHash('sha256')
@@ -286,6 +350,7 @@ export class Registry implements DiscoveryEngine {
     const regular = q.specials ? createHash('sha256')
       .update(JSON.stringify([q.title, q.year, source, 5, undefined, q.aliases, undefined, undefined])).digest('hex') : revision;
     const params = { account: q.connectionId, key: q.key, id, revision };
+    const run = JSON.stringify(params), background = q.priority === 'background';
     const cached = this.db.get<{ candidates: string; checked_at: number }>(
       `SELECT candidates,checked_at FROM discovery_results WHERE connection_id=:account AND media_key=:key
        AND provider=:id AND revision=:revision AND expires_at>:now`,
@@ -344,7 +409,7 @@ export class Registry implements DiscoveryEngine {
       const results = withPack(cached ? JSON.parse(cached.candidates) : []);
       return cached || results.length ? results : null;
     }
-    if (cached && !q.refresh) {
+    if (cached && (!q.refresh || !background && this.lateAnswers.get(run))) {
       const results: Candidate[] = JSON.parse(cached.candidates);
       if (cached.checked_at > this.now() - ttl) return withPack(results);
       // A newer verified pack can satisfy an old empty search. Do not spend
@@ -352,17 +417,24 @@ export class Registry implements DiscoveryEngine {
       if (allowPacks && (negative || results.every(m => m.packFile)) &&
           packFiles(this.db, q, id, revision, this.now(), regular).length) return withPack(results);
     }
-    const background = q.priority === 'background';
     if (background && (e.backgroundRetryAt > this.now() || !e.slots() || e.scanning >= 8)) return fallback();
-    if (e.retryAt > this.now() || this.inflight.size >= 64) return fallback();
+    const running = this.inflight.joins(run, !background);
+    // The turn before this one already waited for it.
+    if (running ? patience && again : e.retryAt > this.now() || this.inflight.size >= 64) return fallback();
+    const over = running && this.late.has(run) ? patience?.overdue : patience?.over;
     try {
-      const direct = await this.inflight.run(JSON.stringify(params), async () => {
+      // A background search can be waiting for its turn, so a person never joins one.
+      const searching = this.inflight.run(run, async () => {
         // Optional second searches never take background work past the limit.
         const room = () => !background || e.slots() > 0;
         // A background search first waits for its turn. The extension gives up on that by itself
         // and says so, because until then the provider has not been asked.
-        const timeout = AbortSignal.timeout(background ? SEARCH_WAIT_MS + RESPONSE_MS : RESPONSE_MS);
-        const signal = q.signal ? AbortSignal.any([q.signal, timeout]) : timeout;
+        const timeout = AbortSignal.timeout(this.waits.answer + (background ? SEARCH_WAIT_MS : 0));
+        // Only the job behind a background search can call it off. A person may leave, but what was
+        // asked for them is saved.
+        const dropped = background && q.signal ? AbortSignal.any([q.signal, this.closing.signal]) : this.closing.signal;
+        const signal = AbortSignal.any([dropped, timeout]);
+        const late = () => !background && this.late.has(run);
         let started = this.now();
         const onWaited = (ms: number) => { started += ms; };
         if (background) e.scanning++;
@@ -425,14 +497,14 @@ export class Registry implements DiscoveryEngine {
           if (q.original && e.provider.titleSearch && !found.some(c => c.authorized && c.confidence >= 0.9) && room()) {
             const extra = await e.provider.search({...numbered,...(lookup && {lookup}),title:q.original,signal,followUp:true})
               .catch(error => { if (!rows.length) throw error; return []; });
-            q.signal?.throwIfAborted();
+            dropped.throwIfAborted();
             collect(extra);
             rows.push(...extra);
           }
           if (q.numbered && allowPacks && e.provider.titleSearch && !found.some(c => c.authorized && c.confidence >= 0.9)) {
             // This is an extra chance. If it fails, the searches above still stand.
             const extra = await this.byNumber(e,q,signal).catch(() => []);
-            q.signal?.throwIfAborted();
+            dropped.throwIfAborted();
             collect(extra);
             rows.push(...extra);
           }
@@ -445,9 +517,10 @@ export class Registry implements DiscoveryEngine {
               (match({...q,premiereYears:years},r,id)?.confidence ?? 0) >= 0.9);
             if (earlier.length) collect(earlier,{...q,premiereYears:await q.loadPremieres()});
           }
-          q.signal?.throwIfAborted();
+          dropped.throwIfAborted();
           const candidates = merge(found);
-          if (e.retryAt <= this.now()) e.failures = e.retryAt = 0;
+          // It was only slow, so a pause for that reason ends here. One the service asked for doesn't.
+          if (e.retryAt <= this.now() || late() && e.retryAt === this.late.get(run)) e.failures = e.retryAt = 0;
           const now = this.now();
           e.lastSuccess = now;
           this.db.transaction(() => {
@@ -476,37 +549,35 @@ export class Registry implements DiscoveryEngine {
             rows.length,
             candidates.filter((c) => c.authorized && c.confidence >= 0.9).length,
           );
+          if (late()) {
+            this.lateAnswers.set(run, true, lateAnswerMs);
+            activity(this.db, 'Discovery', `${e.provider.name ?? id}: took ${Math.round((now - started) / 1000)} seconds to answer`);
+          }
           return candidates;
         } catch (err) {
-          if (!q.signal?.aborted && !unsent(err)) {
-            this.record(
-              e,
-              started,
-              true,
-              0,
-              0,
-              false,
-              err instanceof StorageError && err.status
-                ? 'HTTP ' + err.status
-                : timeout.aborted
-                  ? 'timed out'
-                  : 'network or response error',
-            );
-            const backoff = Math.min(60000, 1000 * 2 ** Math.min(6, e.failures++));
+          if (!dropped.aborted && !unsent(err)) {
+            this.record(e, started, true, 0, 0, false, problem(err, timeout.aborted));
             const penalty = err instanceof StorageError && err.reason === 'rate_limit' ? Math.max(1000, err.retryAfterMs ?? 60000) : 0;
             if (penalty) {
               // Give manual browsing the first chance after the upstream pause.
               e.backgroundRetryAt = Math.max(e.backgroundRetryAt, this.now() + Math.max(penalty, 5 * 60_000));
             }
-            e.retryAt = Math.max(e.retryAt, this.now() + Math.max(backoff, penalty));
+            this.holdOff(e, penalty, late());
           }
           throw Error('Discovery provider unavailable');
         } finally {
           if (background) e.scanning--;
+          else this.late.delete(run);
         }
-      });
-      return withPack(direct);
+      }, !background);
+      return withPack(await (over ? waitFor(searching, q.signal ? AbortSignal.any([q.signal, over]) : over) : searching));
     } catch {
+      // Too slow for this person. Spare others the same wait, as after a failure, until it answers.
+      if (over?.aborted && !this.late.has(run) && this.inflight.joins(run, true)) {
+        const before = e.retryAt;
+        this.holdOff(e);
+        this.late.set(run, e.retryAt > before ? e.retryAt : 0);
+      }
       return fallback();
     }
   }
