@@ -13,13 +13,15 @@ export interface Found { identifier: string; title?: string | string[]; year?: s
 async function get(ctx: Context, request: Fetch, url: string, label: string, maxBytes: number): Promise<unknown> {
   let text: string;
   try {
-    ({ text } = await httpRequest(request, url, { label, maxBytes, timeoutMs: 15_000, signal: ctx.signal, headers: { accept: 'application/json' } }));
+    ({ text } = await httpRequest(request, url, { label, maxBytes, signal: ctx.signal, headers: { accept: 'application/json' } }));
   } catch (error) {
-    if (ctx.signal.aborted) throw ctx.signal.reason;
-    if (!(error instanceof HttpError)) throw new ExtensionError('unavailable', (error as Error).message);
-    const { status, retryAfterMs, message } = error;
-    if (status === 429) ctx.budget?.penalize(retryAfterMs ?? 60_000);
-    throw new ExtensionError(status === 429 ? 'rate_limit' : status === 404 ? 'not_found' : status >= 500 ? 'unavailable' : 'request', message, { status, retryAfterMs });
+    if (error instanceof HttpError) {
+      const { status, retryAfterMs, message } = error;
+      // The library shares this budget, and the SDK only pauses it for a search.
+      if (status === 429) ctx.budget?.penalize(retryAfterMs ?? 60_000);
+      if (status === 404) throw new ExtensionError('not_found', message, { status });
+    }
+    throw error;
   }
   try { return JSON.parse(text); } catch { throw new ExtensionError('invalid_response', `${label} sent something other than JSON`); }
 }

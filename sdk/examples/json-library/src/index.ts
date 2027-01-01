@@ -6,15 +6,13 @@ async function request(ctx: Context, method: 'GET' | 'HEAD') {
   const token = ctx.settings.token;
   try {
     return await httpRequest(fetch, String(ctx.settings.list), {
-      method, signal: ctx.signal, timeoutMs: 15_000, maxBytes: 5_000_000, label: 'Video list',
+      method, signal: ctx.signal, maxBytes: 5_000_000, label: 'Video list',
       headers: { accept: 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     });
   } catch (error) {
-    if (!(error instanceof HttpError)) throw error;
-    // The reason decides what people read and how soon Sphynx tries again.
-    const reason = error.status === 401 || error.status === 403 ? 'auth' : error.status === 404 ? 'not_found'
-      : error.status === 429 ? 'rate_limit' : 'unavailable';
-    throw new ExtensionError(reason, error.message, { status: error.status, retryAfterMs: error.retryAfterMs });
+    // The SDK gives each error its reason. Only this service's own habit needs code: it answers 403 to a wrong token.
+    if (error instanceof HttpError && error.status === 403) throw new ExtensionError('auth', error.message, { status: 403 });
+    throw error;
   }
 }
 

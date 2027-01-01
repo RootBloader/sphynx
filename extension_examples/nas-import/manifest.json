@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "nas-import",
   "name": "NAS import",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Copy videos from a trusted HTTPS catalog to a WebDAV folder on request. Imports pass through this extension.",
   "protocol": 2,
   "entry": "extension.mjs",

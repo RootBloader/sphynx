@@ -17,6 +17,43 @@ Sphynx starts each extension as its own Node process with 256 MB of heap & none 
 
 Log lines & `ExtensionError` messages go to the server log, so keep credentials, private addresses & raw service responses out of them.
 
+## Time limits
+
+Pass `ctx.signal` to every request & leave out a time limit of your own. The signal fires when Sphynx has no more use for the answer, & a shorter limit only throws away answers that were on their way.
+
+| Call | Time |
+| --- | --- |
+| `discovery.search` | 20 seconds from the moment it gets its turn |
+| `discovery.revision` | 3 seconds. Without an answer, Sphynx keeps the results it has |
+| `storage.list` & tasks | 10 minutes, & for a listing that's 10 minutes a page |
+| `storage.get` | 20 seconds |
+| `storage.revision` & `storage.link` | 30 seconds |
+| `acquisition.check` | 90 seconds |
+| `acquisition.add` | 60 seconds |
+| `acquisition.status` & `acquisition.cancel` | 30 seconds |
+| `test` | 45 seconds |
+| `configure` | 15 seconds |
+| Events | 10 seconds |
+| Hooks | 1.5 seconds, then Sphynx goes on without the hook |
+
+A person stops waiting before your search has to. They wait 6.5 seconds if another source has found something or a backup can be asked, & 12 seconds if not. The search goes on without them, & their next try has its answer.
+
+An extension that doesn't answer a ping within 10 seconds of a missed limit is stopped & started again. Code that computes for that long without an `await` looks the same as code that hangs.
+
+## Errors
+
+Let errors from `httpRequest` & `JSON.parse` through. The SDK gives each one its reason, which decides what people read & how soon Sphynx asks again:
+
+| What happened | Reason |
+| --- | --- |
+| HTTP 401 | `auth` |
+| HTTP 429 | `rate_limit`, with the wait from `Retry-After` |
+| HTTP 408 or 5xx, no connection, or out of time | `unavailable` |
+| Any other HTTP 4xx | `request` |
+| A redirect, more than `maxBytes`, or text that isn't JSON | `invalid_response` |
+
+Throw an `ExtensionError` yourself only where your service means something else, such as 403 for a wrong token. `fetch` doesn't throw when a service answers 429 or 500, so check `response.ok` if you use it directly.
+
 ## Limit requests
 
 A discovery source gets 60 requests a minute, & each search counts as one. To let the administrator choose another number, add `requestsPerMinute` to the `discovery` part of the manifest with a `default` & a `max` of up to 3,000. Sphynx adds the form field & passes the choice in `ctx.settings.requestsPerMinute`. Advice for choosing goes in `tips`.
@@ -33,7 +70,8 @@ const source: Integration = {
   discovery: {
     async search(ctx, query) {
       await ctx.slot();
-      return read(await fetch(searchUrl(query), { signal: ctx.signal }));
+      const { text } = await httpRequest(fetch, searchUrl(query), { signal: ctx.signal, maxBytes: 2_000_000, label: 'Example search' });
+      return read(text);
     },
   },
 };

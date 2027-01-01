@@ -29,7 +29,8 @@ export interface HttpRequest {
   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE';
   headers?: Record<string, string>;
   body?: string | URLSearchParams | FormData;
-  timeoutMs: number;
+  /** Defaults to 30 seconds. `signal` can end the request sooner. */
+  timeoutMs?: number;
   maxBytes: number;
   signal?: AbortSignal;
   /** Name used in errors instead of the URL, which may carry a credential. */
@@ -45,11 +46,12 @@ export interface HttpResponse {
 export type Fetch = typeof fetch;
 
 export async function httpRequest(fetchImpl: Fetch, url: string, req: HttpRequest): Promise<HttpResponse> {
-  const timeout = AbortSignal.timeout(req.timeoutMs);
+  const { timeoutMs = 30_000 } = req;
+  const timeout = AbortSignal.timeout(timeoutMs);
   const signal = req.signal ? AbortSignal.any([timeout, req.signal]) : timeout;
   const failed = (message: string) => {
     if (req.signal?.aborted) return req.signal.reason;
-    if (timeout.aborted) return new NetworkError('timeout', `${req.label} timed out after ${req.timeoutMs} ms`);
+    if (timeout.aborted) return new NetworkError('timeout', `${req.label} timed out after ${timeoutMs} ms`);
     return new NetworkError('network', `${req.label} ${message}`);
   };
   let res: Response;

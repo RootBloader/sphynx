@@ -1,4 +1,4 @@
-import { ExtensionError } from './errors.ts';
+import { ExtensionError, explain } from './errors.ts';
 import { MAX_MESSAGE_BYTES, reasons, type Reason, type WireError, type WireMessage } from './protocol.ts';
 
 /** Carries whole JSON lines. Standard input and output in production, memory in tests. */
@@ -15,7 +15,8 @@ export interface CallOptions { signal?: AbortSignal | undefined; timeoutMs?: num
 
 interface Pending { resolve(value: unknown): void; reject(error: unknown): void; cleanup(): void }
 
-function toWire(error: unknown): WireError {
+function toWire(thrown: unknown): WireError {
+  const error = explain(thrown);
   if (error instanceof ExtensionError) {
     const { reason, retryAfterMs, status } = error;
     return { code: -32000, message: error.message.slice(0, 300), data: { reason, ...(retryAfterMs !== undefined && { retryAfterMs }), ...(status !== undefined && { status }) } };

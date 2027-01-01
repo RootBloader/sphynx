@@ -16,7 +16,7 @@ function address(value: unknown) {
 
 async function catalog(request: Fetch, ctx: Context, signal = ctx.signal) {
   const source = address(ctx.settings.catalog);
-  const { text } = await httpRequest(request, source.href, { label: 'Catalog', signal, timeoutMs: 15_000, maxBytes: 2_000_000 });
+  const { text } = await httpRequest(request, source.href, { label: 'Catalog', signal, maxBytes: 2_000_000 });
   const invalid = new ExtensionError('invalid_response', 'Check the catalog, file names, sizes and video addresses.');
   let rows: unknown;
   try { rows = JSON.parse(text); } catch { throw invalid; }

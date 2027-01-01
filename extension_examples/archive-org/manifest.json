@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "archive-org",
   "name": "archive.org",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Find, add and play films from archive.org that are in the public domain in the United States.",
   "protocol": 2,
   "entry": "extension.mjs",

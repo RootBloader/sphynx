@@ -1,5 +1,5 @@
 import { format } from 'node:util';
-import { ExtensionError } from './errors.ts';
+import { ExtensionError, explain } from './errors.ts';
 import { Budgets, type Budget, type Limit } from './limiter.ts';
 import {
   PAGE_BYTES, PAGE_ITEMS, PROTOCOL,
@@ -22,7 +22,7 @@ export interface Context {
   readonly instance: string;
   /** Values from the manifest's settings form, with defaults applied. */
   readonly settings: Settings;
-  /** Pass this signal to each request. It fires when Sphynx stops waiting. */
+  /** Pass this signal to each request. It fires when Sphynx has no more use for the answer, so a search needs no time limit of its own. */
   readonly signal: AbortSignal;
   readonly priority: Priority;
   readonly state: InstanceState;
@@ -270,7 +270,8 @@ export function serveExtension(definition: ExtensionDefinition, transport: Trans
           try { await slot(); } finally { waitedMs += performance.now() - asked; }
         }));
         await count(i, ctx);
-        return await need(i.integration.discovery, 'Discovery').search(ctx, query);
+        // The budget has to recognize a request to slow down.
+        try { return await need(i.integration.discovery, 'Discovery').search(ctx, query); } catch (error) { throw explain(error); }
       };
       const releases = await (i.budget ? i.budget.search(priority, { signal, started: followUp }, search) : search());
       return { releases, waitedMs: Math.round(waitedMs) };

@@ -234,6 +234,8 @@ export interface Limit {
  * answer. A season check runs three searches at once, and those can be sent 5 seconds apart.
  */
 export const SEARCH_WAIT_MS = 15_000;
+/** How long a source gets to answer a search once it has its turn. `ctx.signal` fires after that. */
+export const ANSWER_MS = 20_000;
 const DEFAULT_PER_MINUTE = 60;
 const DEFAULT_PAUSE_MS = 60_000;
 /** Background requests are never held further apart than this only to spread them out. */
