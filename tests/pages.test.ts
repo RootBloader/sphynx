@@ -216,3 +216,50 @@ test('recently added can be built, though no page has it yet', async t => {
   assert.deepEqual(shelf, { id: 'recent', name: 'Recently added', style: 'posters', content: 'titles', hidesWatched: true });
   assert.equal(short(added!), 'm34 m33 m32 m31 t26 t25 t24 t23 t22 t21 m12 m11 m10 m9 m8 m7 m6 m5 m4 m3 m2 m1');
 });
+
+test('similar titles are TMDB’s recommendations from this library, then those that share genres', async t => {
+  const asked: string[] = [];
+  let offline = false;
+  const { app, db, headers, get } = await library(t, [
+    { id: 1, genres: [18, 80] },
+    ...Array.from({ length: 9 }, (_, i) => ({ id: 2 + i, genres: [18] })),
+    { id: 20, genres: [18, 80], rating: 8 },
+    { id: 21, genres: [18, 80], rating: 6 },
+    { id: 22, genres: [18, 80, 27, 28, 35, 99], rating: 8 },
+    { id: 30, genres: [27] },
+    { id: 31, kind: 'tv', genres: [99] },
+  ], {
+    env: { TMDB_READ_TOKEN: 'fixture' },
+    tmdbFetch: async url => {
+      const { pathname } = new URL(String(url));
+      asked.push(pathname.slice(3));
+      if (offline) throw new TypeError('offline');
+      if (!pathname.endsWith('/recommendations')) return new Response('{}', { status: 404 });
+      return Response.json({ total_pages: 1, results: [{ id: 777, media_type: 'movie' }, { id: 31, media_type: 'tv' }, { id: 1, media_type: 'movie' },
+        { id: 30, media_type: 'movie' }, { id: 31, media_type: 'tv' }, { id: 31, media_type: 'movie' }] });
+    },
+  });
+  const similar = async (key: string) => (await get('similar/' + key)).items.map((item: { key: string }) => item.key);
+
+  const found = await similar('movie:1');
+  assert.deepEqual(found.slice(0, 4), ['tv:31', 'movie:30', 'movie:20', 'movie:21']);
+  assert.equal(found.length, 12);
+  assert.equal(new Set(found).size, 12);
+  assert.ok(!found.includes('movie:1'));
+  assert.deepEqual(await similar('movie:1'), found);
+  assert.deepEqual(asked, ['movie/1/recommendations']);
+  const [item] = (await get('similar/movie:1')).items;
+  assert.deepEqual(item, (await get('catalog')).items.find((other: { key: string }) => other.key === item.key));
+
+  // Without TMDB, the genres decide alone. A title doesn't have to be in the library itself.
+  offline = true;
+  assert.deepEqual((await similar('movie:20')).slice(0, 2), ['movie:1', 'movie:21']);
+  db.run("INSERT INTO titles(tmdb_id,media_type,title,genres_json) VALUES(500,'movie','Elsewhere','[99]')");
+  assert.deepEqual(await similar('movie:500'), ['tv:31', 'movie:22']);
+
+  offline = false;
+  const unknown = await app.inject({ url: '/v1/similar/movie:4040', headers });
+  assert.deepEqual([unknown.statusCode, unknown.json().error.code], [404, 'NOT_FOUND']);
+  assert.equal((await app.inject({ url: '/v1/similar/episode:1:1:1', headers })).statusCode, 400);
+  assert.equal((await app.inject({ url: '/v1/similar/movie:1' })).statusCode, 401);
+});

@@ -604,6 +604,13 @@ export class Metadata {
     });
   }
 
+  /** TMDB's recommendations for people who liked this title, best first. */
+  async recommendations(row: Row): Promise<TitleKey[]> {
+    const { results } = await this.page(`${row.media_type}/${row.tmdb_id}/recommendations`);
+    if (!Array.isArray(results)) throw new ApiError('TMDB_DATA', { detail: 'Invalid recommendations.' });
+    return results.map((m): TitleKey => `${m.media_type === 'movie' || m.media_type === 'tv' ? m.media_type : row.media_type}:${m.id}`);
+  }
+
   async person(id: number, page: number) {
     const cached = this.profiles.get(id);
     const profile = cached ?? (await this.get<Profile>('person/' + id + '?append_to_response=combined_credits'));

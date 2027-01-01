@@ -276,6 +276,7 @@ Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `m
 | `GET /content?key=KEY&view=preparation` | Last reported preparation status for the movie or episode, without a new search |
 | `POST /content/downloads` | Check up to 32 episodes of one season, streamed as NDJSON |
 | `GET /collections/{id}`, `/people/{id}` | Movie collection, or a person's credits |
+| `GET /similar/{key}` | Up to 12 available titles like this one, best first |
 | `GET /watchlist`, `PUT /watchlist/{key}` | Read or change the watchlist |
 | **Play** | |
 | `POST /playback/resolve` | Get a temporary link for a version |

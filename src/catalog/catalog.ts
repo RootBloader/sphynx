@@ -16,7 +16,7 @@ import { FailureBackoff } from './failureBackoff.ts';
 import { EpisodeCoverage } from './episodeCoverage.ts';
 import { matchLibrary, reconcileVerified, resolveDiscoveredFiles, waitingFiles } from './libraryMetadata.ts';
 import { catalogStamp, trackCatalog } from './projection.ts';
-import { libraryPages, rankLibrary, shelfEvidence } from './shelves.ts';
+import { libraryPages, rankLibrary, sharedGenres, shelfEvidence } from './shelves.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import { parseNameHints, episodeMarker, numberedFile } from '../media/fileInfo.ts';
 import { activity } from '../admin/events.ts';
@@ -29,6 +29,7 @@ import type {
   PlayKey,
   Source,
   Title,
+  TitleKey,
   Episode,
   Candidate,
 } from '../contracts.ts';
@@ -458,6 +459,17 @@ export class CatalogService {
       continueWatching: library.continueWatching,
       pages: libraryPages(library),
     };
+  }
+
+  /** Up to 12 titles like this one that this account can play. TMDB's own recommendations lead. */
+  similar(c: string, row: Row, recommended: TitleKey[]): Title[] {
+    const { visible } = this.published(c);
+    const byKey = new Map(visible.map(r => [titleKey(r), r]));
+    byKey.delete(titleKey(row));
+    const first = [...new Set(recommended)].flatMap(key => byKey.get(key) ?? []);
+    const leaveOut = new Set([titleKey(row), ...first.map(titleKey)]);
+    const genres = this.metadata.genreLookup();
+    return [...first, ...sharedGenres(visible, row, leaveOut, this.now())].slice(0, 12).map(r => this.formatPublished(r, genres));
   }
 
   private hasPlayable(c: string, key: PlayKey) {

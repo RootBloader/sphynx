@@ -112,6 +112,12 @@ function recommend<R extends Row>(
     .map((x) => x.r);
 }
 
+/** Titles with the same genres as this one, best first. `visible` is in popularity order. */
+export function sharedGenres<R extends Row>(visible: R[], title: Row, leaveOut: ReadonlySet<TitleKey>, now: number) {
+  const own = new Set(genreIDs(title));
+  return recommend(visible, leaveOut, genreIDs, (g) => (own.has(g) ? 1 : 0), now);
+}
+
 /** What to go on with, latest first. `recent` has the last play of each title. */
 function continueTargets(db: Database, c: string, profile: string, recent: History[], plays: Set<string>, today: string) {
   const targets: ContinueTarget[] = [];

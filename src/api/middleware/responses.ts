@@ -4,7 +4,7 @@ import { gzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 
 const compress = promisify(gzip);
-const browse = new Set(['/v1/catalog', '/v1/watchlist', '/v1/content', '/v1/people/:id', '/v1/collections/:id']);
+const browse = new Set(['/v1/catalog', '/v1/watchlist', '/v1/content', '/v1/people/:id', '/v1/collections/:id', '/v1/similar/:key']);
 
 function acceptsGzip(header = '') {
   let wildcard = false;

@@ -194,6 +194,22 @@ export async function catalogRoutes(server: FastifyInstance, ctx: AppContext, se
     },
   );
   app.get(
+    '/v1/similar/:key',
+    {
+      preHandler,
+      schema: {
+        ...schema('Up to 12 titles like this one that this server can play, best first', T.Object({ items })),
+        params: T.Object({ key }),
+      },
+    },
+    async (req) => {
+      const row = await service.metadata.title(req.params.key);
+      // Without an answer from TMDB, shared genres decide. A late one is saved for the next request.
+      const recommended = await ifQuick(service.metadata.recommendations(row), 3000);
+      return { items: service.similar(authOf(req).connectionId, row, recommended ?? []).map(catalogItem) };
+    },
+  );
+  app.get(
     '/v1/content',
     {
       preHandler,
