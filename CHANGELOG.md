@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-01
+
 - **Slow sources.** A source gets 20 seconds to answer a search instead of 6.5. An answer that comes after someone stopped waiting is saved, so their next try has it. Until now, it was thrown away & the search began again.
 - **Only one source.** When there's no backup to ask, people wait up to 12 seconds for a source instead of 6.5.
 - **Extensions that hang.** One that stops answering during a search is started again. Sphynx noticed that only in other calls.
