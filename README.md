@@ -250,6 +250,8 @@ To test without a server, use `connectExtension` from `@sphynx/extension-sdk/tes
 
 The [OpenAPI schema](docs/openapi.json) has every field, & a running server serves it at `/openapi.json`. All paths below start with `/v1`. `GET /ready` checks the server itself.
 
+The API can change until Sphynx reaches 1.0. The [changelog](CHANGELOG.md) lists each change.
+
 Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `movie:123`, `tv:42` & `episode:42:1:3` for show, season & episode.
 
 | Request | Use |
@@ -294,6 +296,8 @@ Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `m
 ```
 
 Show `userMessage` to the viewer & follow `retryable` & the `Retry-After` header. `VERSION_UNAVAILABLE` means only that version failed, so try another.
+
+An app that's too old for the server gets a 426 `UPDATE_REQUIRED` when it signs in, loads the catalog, asks for changes or starts a video. It stays signed in & can still send the progress it has saved. Sphynx reads `Name/x.y.z` in the `User-Agent` header & checks only the apps listed in [clientVersion.ts](src/api/middleware/clientVersion.ts). For now that's Catro.
 
 ### Pages
 

@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import type { AppContext } from '../../app.ts';
 import { authOf, requireSession } from '../middleware/auth.ts';
+import { requireCurrentClient } from '../middleware/clientVersion.ts';
 import { PlayKeySchema, AudioLanguage, errors, nullableInt, nullableString } from '../schemas/common.ts';
 
 // Only the chosen version failed. Clients get one code for all of these, so they can play
@@ -28,6 +29,7 @@ export async function playbackRoutes(fastify: FastifyInstance, ctx: AppContext, 
   app.post(
     '/v1/playback/resolve',
     {
+      onRequest: requireCurrentClient,
       preHandler: requireSession(ctx.services.connections),
       schema: {
         tags: ['playback'],
@@ -59,7 +61,7 @@ export async function playbackRoutes(fastify: FastifyInstance, ctx: AppContext, 
               container: nullableString,
             }),
           }),
-          ...errors(400, 401, 403, 404, 409, 429, 502, 503),
+          ...errors(400, 401, 403, 404, 409, 426, 429, 502, 503),
         },
       },
     },

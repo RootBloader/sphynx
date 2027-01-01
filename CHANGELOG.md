@@ -5,6 +5,7 @@ What changes in each version of Sphynx, newest first.
 ## [Unreleased]
 
 - **Pages.** Sphynx decides which tabs, genre pages & shelves there are, what's in them & in what order. Movies, TV & each genre fill their shelves from their own titles instead of from what Home shows, so 24 trending movies no longer leave TV without a trending shelf. `GET /v1/catalog` lists them as `pages` & no longer has `collections` or `recentlyAdded`.
+- **Old apps.** A version of Catro that's too old for the server is told to update when it signs in, loads the library or starts a video. Live updates stop too. It stays signed in & can still send the progress it has saved.
 - **Similar titles.** An app can ask for up to 12 titles from your library like the one on screen: TMDB's recommendations first, then titles that share its genres. If TMDB doesn't answer, the genres decide alone.
 
 ## [0.6.3] - 2027-01-01

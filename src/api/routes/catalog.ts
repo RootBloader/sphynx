@@ -7,6 +7,7 @@ import { Type as T } from 'typebox';
 import { preparationStates, states, type PlayKey, type Preparation, type Title } from '../../contracts.ts';
 import type { AppContext } from '../../app.ts';
 import { requireSession, authOf } from '../middleware/auth.ts';
+import { requireCurrentClient } from '../middleware/clientVersion.ts';
 import { PlayKeySchema as play, ProfileHeaders, AudioLanguage, errors, nullableInt, nullableString } from '../schemas/common.ts';
 import type { CatalogService } from '../../catalog/catalog.ts';
 
@@ -169,11 +170,11 @@ const catalog = T.Object({
   continueWatching: T.Array(continueTarget, { description: 'Always complete, also with since.' }),
   pages: T.Array(page, { description: 'Always complete, also with since. In the order to show them.' }),
 });
-const schema = <S extends T.TSchema>(summary: string, success: S, conditional = false) => ({
+const schema = <S extends T.TSchema>(summary: string, success: S, conditional = false, ...refusals: 426[]) => ({
   summary,
   security: [{ session: [] }],
   tags: ['catalog'],
-  response: { 200: success, ...(conditional ? { 304: T.Null() } : {}), ...errors(400, 401, 403, 404, 409, 429, 502, 503) },
+  response: { 200: success, ...(conditional ? { 304: T.Null() } : {}), ...errors(400, 401, 403, 404, 409, 429, 502, 503, ...refusals) },
 });
 
 export async function catalogRoutes(server: FastifyInstance, ctx: AppContext, service: CatalogService) {
@@ -182,9 +183,10 @@ export async function catalogRoutes(server: FastifyInstance, ctx: AppContext, se
   app.get(
     '/v1/catalog',
     {
+      onRequest: requireCurrentClient,
       preHandler,
       schema: {
-        ...schema('Titles this server can play, and the pages that show them', catalog, true),
+        ...schema('Titles this server can play, and the pages that show them', catalog, true, 426),
         querystring: T.Object({ since: T.Optional(T.Integer({ minimum: 0 })) }),
       },
     },

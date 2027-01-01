@@ -8,6 +8,7 @@ import type { ConnectionService } from '../../services/connections/connectionSer
 import { safeEqual } from '../../security/crypto.ts';
 import { ApiError, lockedOut, notFound } from '../errors.ts';
 import { authOf, FailureThrottle, requireSession } from '../middleware/auth.ts';
+import { requireCurrentClient } from '../middleware/clientVersion.ts';
 import { errors } from '../schemas/common.ts';
 
 type Identity = { profileId: string; profileName: string; connectionId: string };
@@ -52,10 +53,11 @@ export function approvalRoutes(fastify: FastifyInstance, ctx: AppContext, polls:
     requests.clear();
   });
   app.post('/v1/connection/requests', {
+    onRequest: requireCurrentClient,
     schema: {
       tags: ['connection'], summary: 'Request approval from a signed-in device over HTTPS',
       body: T.Object({ deviceName: T.String({ minLength: 1, maxLength: 64, pattern: '\\S' }) }),
-      response: { 201: T.Object({ requestId: T.String(), secret: T.String(), code, expiresAt: T.Integer() }), ...errors(400, 409, 429) },
+      response: { 201: T.Object({ requestId: T.String(), secret: T.String(), code, expiresAt: T.Integer() }), ...errors(400, 409, 426, 429) },
     },
   }, async (req, reply) => {
     if (!ctx.tlsFingerprint || !ctx.config.pairing) throw new ApiError('PAIRING_DISABLED');

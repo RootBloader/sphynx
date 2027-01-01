@@ -55,7 +55,8 @@ const general = {
   INTERNAL: { status: 500, text: `Server error. ${dashboard}` },
   NOT_FOUND: { status: 404, text: 'This item couldn’t be found.' },
 
-  // The app sent something the server doesn't accept
+  // The app is too old, or sent something the server doesn't accept
+  UPDATE_REQUIRED: { status: 426, text: 'Update this app to keep using this server.' },
   INVALID_REQUEST: { status: 400, text: 'The server didn’t accept this request. Check that the app and server are up to date.' },
   INVALID_MEDIA_KEY: { status: 400, text: 'The server didn’t recognize this title. Check that the app and server are up to date.' },
   INVALID_CONTENT: { status: 400, text: 'The server couldn’t open this page. Check that the app and server are up to date.' },

@@ -8,6 +8,7 @@ import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import type { AppContext } from '../../app.ts';
 import type { Database } from '../../database/db.ts';
 import { authOf, FailureThrottle, requireSession } from '../middleware/auth.ts';
+import { requireCurrentClient } from '../middleware/clientVersion.ts';
 import { errors, nullableString } from '../schemas/common.ts';
 import { safeEqual } from '../../security/crypto.ts';
 import { ApiError, lockedOut } from '../errors.ts';
@@ -59,11 +60,12 @@ export async function connectionRoutes(fastify: FastifyInstance, ctx: AppContext
   };
   approvalRoutes(fastify, ctx, polls, now, identity, connected[200]);
   app.post('/v1/connection/pair', {
+    onRequest: requireCurrentClient,
     schema: {
       tags: ['connection'],
       summary: 'Select a viewer profile by six-digit PIN over HTTPS',
       body: Type.Object({ pin: Type.String({ pattern: '^[0-9]{6}$' }), ...device }, { additionalProperties: false }),
-      response: { ...connected, ...errors(409) },
+      response: { ...connected, ...errors(409, 426) },
     },
   }, async (req, reply) => {
     reply.header('cache-control', 'no-store');

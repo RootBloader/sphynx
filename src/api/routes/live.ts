@@ -7,6 +7,7 @@ import type { AuthContext } from '../../services/connections/connectionService.t
 import type { LongPoll } from '../../services/longPoll.ts';
 import { ApiError, notFound } from '../errors.ts';
 import { authOf, requireSession } from '../middleware/auth.ts';
+import { requireCurrentClient } from '../middleware/clientVersion.ts';
 import { errors, PlayKeySchema } from '../schemas/common.ts';
 
 const session = T.String({ format: 'uuid' });
@@ -68,11 +69,12 @@ export async function liveRoutes(fastify: FastifyInstance, ctx: AppContext, cata
   progress.onChange = (c, profile) => polls.wake('progress:' + key(c, profile));
   catalog.onPublish = c => polls.wake('catalog:' + c);
   app.get('/v1/changes', {
-    preHandler, schema: {
+    // Otherwise an old app that's open hears of a change, can't load it & asks again at once.
+    onRequest: requireCurrentClient, preHandler, schema: {
       tags: ['sync'], security: schema.security, summary: 'Wait for a catalog, profile or playback change',
       querystring: T.Object({ catalog: cursor, progress: cursor, presence: cursor,
         wait: T.Optional(T.Integer({ minimum: 0, maximum: 25 })) }),
-      response: { 200: T.Object({ catalog: T.Integer(), progress: T.Integer(), presence: T.Integer() }), ...errors(400, 401, 429) },
+      response: { 200: T.Object({ catalog: T.Integer(), progress: T.Integer(), presence: T.Integer() }), ...errors(400, 401, 426, 429) },
     },
   }, async (req, reply) => {
     reply.header('cache-control', 'private, no-store');
