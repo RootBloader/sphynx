@@ -35,7 +35,7 @@ interface ProgressRow {
   watched_at: number;
   updated_at: number;
   version: number;
-  /** When it was last played. Marking it as played or unplayed leaves this alone. */
+  /** When it was last played. Marking it as played leaves this alone, and as unplayed clears it. */
   played_at: number | null;
 }
 
@@ -264,7 +264,8 @@ export class ProgressService {
            completed = excluded.completed, hidden = excluded.hidden,
            finish_due_at = excluded.finish_due_at, through_episode = excluded.through_episode,
            watched_at = excluded.watched_at, updated_at = excluded.updated_at,
-           played_at = COALESCE(excluded.played_at, playback_progress.played_at),
+           played_at = CASE WHEN excluded.played_at IS NULL AND excluded.completed=1
+             THEN playback_progress.played_at ELSE excluded.played_at END,
            version = playback_progress.version + 1
          RETURNING *`,
         { profile, c: connectionId, k: input.mediaKey, p: position, d: duration, done: completed, hidden, w: watchedAt,

@@ -13,8 +13,8 @@ export const queueActivity = `(
   (p.completed=0 AND p.position_seconds>=10)
 )`;
 
-// A viewer's place in a show is the last episode they played. Marking one as played or
-// unplayed doesn't move it. Marks decide only where nothing was played.
+// A viewer's place in a show is the last episode they played. Marking others doesn't move
+// it. Marks decide only where nothing was played.
 export const latestPlay = 'coalesce(p.played_at,0) DESC,p.watched_at DESC,p.media_key';
 
 // Regular episodes that aired shortly before watchlisting can still fill a gap.

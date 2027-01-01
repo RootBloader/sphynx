@@ -213,7 +213,32 @@ test('marks keep a place in Continue Watching, and a rewatch goes through what w
   mark(2, all, true);
   is('3:2 next', 'in any order');
 
+  // Marking as unplayed also forgets a look back at an earlier episode.
+  for (const episodes of [[2], all]) {
+    third();
+    online(1, 1);
+    report(1, 2, 900, { stopped: true });
+    is('1:2 resume', 'partway through an episode of season 1 again');
+    mark(1, [1, ...episodes], false);
+    is('3:4 resume', 'then marked as unplayed');
+    mark(1, [1, ...episodes], true);
+    is('3:4 resume', 'and as played');
+  }
+
   for (const [how, play] of [['online', online], ['offline', offline]] as const) {
+    // Only part of a season or an episode again.
+    third();
+    play(1, 4);
+    is('1:5 next', `one episode from the middle of season 1, ${how}`);
+    report(1, 5, 900, { stopped: true });
+    is('1:5 resume', `then half of the next one, ${how}`);
+    play(1, 6);
+    is('2:1 next', `then past it to the end, ${how}`);
+    report(3, 4, 1500);
+    is('3:4 resume', `and back to season 3, ${how}`);
+    play(3, 4);
+    is('3:5 next', `which goes on from there, ${how}`);
+
     start();
     play(1, ...all);
     mark(2, all, true);
