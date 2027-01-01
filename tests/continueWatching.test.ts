@@ -111,10 +111,10 @@ test('Continue Watching follows a replay in episode order', async t => {
   watch(1, 6);
   assert.equal(target(), '2:1 next');
 
-  // Filling a gap for the first time still skips what was already seen.
+  // Episodes watched out of order come up again, as they do with autoplay.
   start();
   watch(1, 1, 3, 2);
-  assert.equal(target(), '1:4 next');
+  assert.equal(target(), '1:3 next');
 
   // The rest of a combined file finished with the replay, even if its credits play on.
   start();
@@ -123,6 +123,152 @@ test('Continue Watching follows a replay in episode order', async t => {
   report(1, 1, length - 60, { stopped: true, throughEpisode: 2 });
   report(1, 1, length, { completed: true, throughEpisode: 2 });
   assert.equal(target(), '1:3 next');
+});
+
+test('marks keep a place in Continue Watching, and a rewatch goes through what was seen', async t => {
+  const { db, ctx } = await testApp(t);
+  const { connectionId: c } = signIn(ctx);
+  const { progress } = ctx.services;
+  const minute = 60_000, length = 2700, all = [1, 2, 3, 4, 5, 6];
+  let show = 900, clock = 0;
+  // Every case gets its own series: three seasons of six aired episodes.
+  const start = (days = 30) => {
+    show++;
+    clock = now - days * 86400000;
+    db.run(`INSERT INTO titles(id,tmdb_id,media_type,title) VALUES(:show,:show,'tv','Show')`, { show });
+    for (const season of [1, 2, 3]) {
+      const { id } = db.get<{ id: number }>(`INSERT INTO seasons(title_id,season_number,episode_count)
+        VALUES(:show,:season,6) RETURNING id`, { show, season })!;
+      for (const n of all) db.run(`INSERT INTO episodes(title_id,season_id,season_number,episode_number,air_date)
+        VALUES(:show,:id,:season,:n,'2020-01-01')`, { show, id, season, n });
+    }
+  };
+  const report = (season: number, n: number, positionSeconds: number, rest = {}) => progress.apply(c, {
+    mediaKey: `episode:${show}:${season}:${n}`, positionSeconds, durationSeconds: length, watchedAt: clock += 40 * minute, ...rest });
+  const online = (season: number, ...episodes: number[]) => {
+    for (const n of episodes) { report(season, n, 20); report(season, n, length, { completed: true }); }
+  };
+  // A device keeps one unsent update per episode, so a viewing without a connection arrives as its end.
+  const offline = (season: number, ...episodes: number[]) => {
+    for (const n of episodes) report(season, n, length, { completed: true });
+  };
+  const mark = (season: number, episodes: number[], completed: boolean) => {
+    clock += 5 * minute;
+    for (const n of episodes) progress.apply(c, { mediaKey: `episode:${show}:${season}:${n}`, positionSeconds: 0,
+      durationSeconds: length, watchedAt: ++clock, completed, hidden: false });
+  };
+  const is = (expected: string | undefined, message: string) => {
+    const found = shelves(db, c, db.all<Row>('SELECT * FROM titles WHERE id=:show', { show }), now, [], 'default',
+      { plays: new Set(), ultra: new Set() }).collections.find(s => s.name === 'Continue Watching')?.targets?.[0];
+    assert.equal(found && found.playKey.split(':').slice(2).join(':') + (found.next ? ' next' : ' resume'), expected, message);
+  };
+  // Partway through the fourth episode of season 3.
+  const third = () => { start(); online(1, ...all); online(2, ...all); online(3, 1, 2, 3); report(3, 4, 900, { stopped: true }); };
+
+  third();
+  mark(1, all, false);
+  is('3:4 resume', 'season 1 marked as unplayed');
+  mark(1, all, true);
+  is('3:4 resume', 'season 1 marked as unplayed, then played');
+  assert.equal(progress.history(c, 500).filter(h => h.mediaKey === `episode:${show}:1:6`).length, 1);
+  mark(1, all, true);
+  is('3:4 resume', 'season 1 marked as played again');
+  mark(1, [3], false);
+  mark(1, [3], true);
+  is('3:4 resume', 'one episode marked as unplayed, then played');
+  mark(3, [4], true);
+  is('3:5 next', 'the episode the viewer is on marked as played');
+  mark(3, [4], false);
+  is('3:4 next', 'and as unplayed again');
+  mark(3, all, true);
+  is(undefined, 'the last season marked as played');
+
+  start();
+  online(3, 1, 2, 3);
+  report(3, 4, 900);
+  mark(1, all, true);
+  is('3:4 resume', 'season 1 marked as played, season 2 never seen');
+
+  start();
+  online(1, 1);
+  report(3, 4, 900);
+  mark(3, [4], true);
+  is('3:5 next', 'the episode the viewer jumped to marked as played');
+
+  third();
+  report(3, 4, 900, { hidden: true });
+  mark(1, all, true);
+  is(undefined, 'a mark does not bring back a removed show');
+
+  start(200);
+  online(1, 1, 2, 3);
+  clock = now - 86400000;
+  mark(1, [1], true);
+  is(undefined, 'or one that was last played 200 days ago');
+
+  start();
+  mark(1, all, true);
+  is('2:1 next', 'marks decide where nothing was played');
+  mark(3, [1], true);
+  mark(2, all, true);
+  is('3:2 next', 'in any order');
+
+  for (const [how, play] of [['online', online], ['offline', offline]] as const) {
+    start();
+    play(1, ...all);
+    mark(2, all, true);
+    is('3:1 next', `season 2 marked as played after season 1, ${how}`);
+
+    start();
+    play(1, 1, 2, 3);
+    mark(2, all, true);
+    is('1:4 next', `season 2 marked as played during season 1, ${how}`);
+    play(1, 4, 5, 6);
+    is('3:1 next', `then season 1 finished, ${how}`);
+
+    // Autoplay ran on into season 2 while nobody was watching.
+    start();
+    online(1, ...all);
+    online(2, 1, 2);
+    report(2, 3, 900);
+    play(1, 2);
+    is('1:3 next', `back to an episode of season 1, ${how}`);
+    play(1, 6);
+    is('2:1 next', `back to the end of season 1, ${how}`);
+
+    start();
+    for (const season of [1, 2, 3]) online(season, ...all);
+    play(1, ...all);
+    is('2:1 next', `season 1 of a finished series again, ${how}`);
+    play(2, ...all);
+    is('3:1 next', `then season 2, ${how}`);
+
+    start();
+    online(1, 1, 2, 3, 4, 5);
+    online(2, ...all);
+    play(1, ...all);
+    is('2:1 next', `season 1 again with the finale it missed the first time, ${how}`);
+
+    third();
+    play(1, 1, 2);
+    report(1, 3, 300);
+    mark(1, [3], true);
+    is('1:4 next', `season 1 again, one episode cut short by marking it, ${how}`);
+
+    start();
+    mark(1, all, true);
+    mark(2, all, true);
+    play(1, 1);
+    is('1:2 next', `a series that was only marked, from the start, ${how}`);
+    play(1, 2, 3, 4, 5, 6);
+    is('2:1 next', `then the rest of season 1, ${how}`);
+  }
+
+  third();
+  const earlier = clock - 100 * minute;
+  report(3, 5, 900);
+  report(1, 2, length, { completed: true, watchedAt: earlier });
+  is('3:5 resume', 'an older viewing that syncs late');
 });
 
 test('a removal from Continue Watching ends with newer viewing', async t => {

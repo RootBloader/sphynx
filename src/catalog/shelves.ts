@@ -1,5 +1,5 @@
 import { seasonLabel } from './episodeOrder.ts';
-import { queueActivity, successor, watchingWindow } from './continuation.ts';
+import { latestPlay, queueActivity, successor, watchingWindow } from './continuation.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import type { Database } from '../database/db.ts';
 import { titleKey, type Row } from './tmdb.ts';
@@ -128,7 +128,7 @@ export function shelves(
   const recent = db.all<History>(
     `WITH recent AS (
        SELECT t.*,o.lengths,p.media_key AS key,p.completed,p.watched_at,p.position_seconds,p.hidden,
-          row_number() OVER(PARTITION BY t.id ORDER BY p.watched_at DESC,p.media_key) AS priority
+          row_number() OVER(PARTITION BY t.id ORDER BY ${latestPlay}) AS priority
        FROM playback_progress p JOIN titles t ON
         t.media_type=CASE WHEN p.media_key LIKE 'movie:%' THEN 'movie' ELSE 'tv' END
         AND t.tmdb_id=CAST(substr(p.media_key,instr(p.media_key,':')+1) AS INTEGER)

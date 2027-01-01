@@ -13,6 +13,10 @@ export const queueActivity = `(
   (p.completed=0 AND p.position_seconds>=10)
 )`;
 
+// A viewer's place in a show is the last episode they played. Marking one as played or
+// unplayed doesn't move it. Marks decide only where nothing was played.
+export const latestPlay = 'coalesce(p.played_at,0) DESC,p.watched_at DESC,p.media_key';
+
 // Regular episodes that aired shortly before watchlisting can still fill a gap.
 export const episodeLookbackDays = 30;
 
@@ -32,7 +36,7 @@ export function personalRenewals(db: Database, c: string, now: number, days = 90
   const recent = db.all<Row & { profile_id:string; media_key:PlayKey; completed:number }>(
     `WITH ranked AS (
        SELECT t.id,p.profile_id,p.media_key,p.completed,p.hidden,p.position_seconds,
-         row_number() OVER (PARTITION BY t.id,p.profile_id ORDER BY p.watched_at DESC,p.media_key) priority
+         row_number() OVER (PARTITION BY t.id,p.profile_id ORDER BY ${latestPlay}) priority
        FROM playback_progress p JOIN titles t
          ON t.media_type=CASE WHEN p.media_key LIKE 'movie:%' THEN 'movie' ELSE 'tv' END
          AND t.tmdb_id=CAST(substr(p.media_key,instr(p.media_key,':')+1) AS INTEGER)
@@ -56,13 +60,13 @@ export function seriesAnchor(db: Database, c: string, profile: string, tmdb: num
   return db.get<{ media_key: string; watched_at: number; hidden: number; completed: number }>(
     `SELECT media_key,watched_at,hidden,completed FROM playback_progress p
      WHERE connection_id=:c AND profile_id=:profile AND media_key GLOB :pattern AND ${queueActivity}
-     ORDER BY watched_at DESC,media_key LIMIT 1`,
+     ORDER BY ${latestPlay} LIMIT 1`,
     { c, profile, pattern: 'episode:' + tmdb + ':*' },
   );
 }
 
-// Both publication and discovery walk the same metadata ordering. Skip only
-// confirmed completions. A missing season needs metadata, never a guess.
+// Both publication and discovery walk the same metadata ordering. A missing season
+// needs metadata, never a guess.
 // `key` is the latest activity, so a removal further on is always older than it
 // and no longer applies.
 export function successor(db: Database, c: string, profile: string, row: Row, key: string, today: string):
@@ -70,11 +74,13 @@ export function successor(db: Database, c: string, profile: string, row: Row, ke
   const parts = key.split(':');
   let season = Number(parts[2]), episode = Number(parts[3]);
   if (!season || !episode) return;
-  // An episode finished more than once is a replay, which continues in episode order
-  // like autoplay. Episodes finished with it, such as the rest of a combined file, stay finished.
-  const replay = db.get<{ at: number }>(
-    `SELECT max(watched_at) at FROM watch_history WHERE connection_id=:c AND profile_id=:profile
-       AND media_key=:key AND completed=1 HAVING count(*)>1`, { c, profile, key })?.at ?? null;
+  // Go on in episode order like autoplay, also through episodes watched before. Skip what was
+  // finished since, such as the rest of a combined file, and what was only marked as played.
+  // Going back to an episode that was already finished goes through the marked ones too.
+  const from = db.get<{ played: number | null; replay: number }>(
+    `SELECT played_at played,(SELECT count(*)>1 FROM watch_history WHERE connection_id=:c AND profile_id=:profile
+         AND media_key=:key AND completed=1) replay
+     FROM playback_progress WHERE connection_id=:c AND profile_id=:profile AND media_key=:key`, { c, profile, key });
   for (;;) {
     const params = { id: row.id, season, episode };
     const next = db.get<{ n: number; air_date: string | null; reset_at: number | null }>(
@@ -84,9 +90,10 @@ export function successor(db: Database, c: string, profile: string, row: Row, ke
        LEFT JOIN playback_progress p ON p.connection_id=:c AND p.profile_id=:profile
          AND p.media_key=:prefix||e.season_number||':'||e.episode_number
        WHERE e.title_id=:id AND e.season_number=:season AND e.episode_number>:episode
-         AND (p.completed IS NOT 1 OR p.watched_at<:replay OR e.air_date>:today) AND NOT ${isPlaceholder}
+         AND (p.completed IS NOT 1 OR e.air_date>:today
+           OR (p.watched_at<:played AND (p.position_seconds>=10 OR :replay))) AND NOT ${isPlaceholder}
        ORDER BY e.episode_number LIMIT 1`,
-      { ...params, c, profile, replay, prefix: 'episode:' + row.tmdb_id + ':', today },
+      { ...params, c, profile, played: from?.played ?? 0, replay: from?.replay ?? 0, prefix: 'episode:' + row.tmdb_id + ':', today },
     );
     if (next) {
       if (next.air_date && next.air_date > today) return;

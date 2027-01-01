@@ -328,6 +328,7 @@ While the title is on screen & has an active preparation, check `view=preparatio
 - A video counts as finished if you stop near its end: the last 8% of a film, because film credits run longer, or the last 5% of anything else. The window is between 2 & 10 minutes long. `GET /progress?since=VERSION` returns the rule as `finishWindow`. Videos of two minutes or less have no such window.
 - While paused inside that window, call `/progress/keep-alive` every 15 seconds, & send the window you use as `finishWindowSeconds` with each update. Sphynx finishes a video whose player goes quiet there for 35 seconds, which allows for a missed call. Without `finishWindowSeconds` it never does.
 - Send `hidden: true` to remove a title from Continue Watching without losing its position.
+- To mark an episode as played or unplayed, send `completed` with `positionSeconds: 0`. Continue Watching stays on the episode someone last played for 10 seconds or more, & passes over the ones they marked as played.
 - Each reset raises the profile's `generation`. Send it as `X-Profile-Generation` when you write progress, the watchlist or alert settings. On a 409 `PROFILE_RESET`, drop local history & queued updates, then load everything again.
 
 ### Staying up to date

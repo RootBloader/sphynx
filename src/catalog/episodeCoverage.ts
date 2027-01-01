@@ -1,4 +1,4 @@
-import { episodeLookbackDays, queueActivity, renewalTitle, scheduledTitle, watchingWindow } from './continuation.ts';
+import { episodeLookbackDays, latestPlay, queueActivity, renewalTitle, scheduledTitle, watchingWindow } from './continuation.ts';
 import { schedule, type Schedule } from '../config/schedule.ts';
 import type { Database } from '../database/db.ts';
 import type { PlayKey } from '../contracts.ts';
@@ -45,7 +45,7 @@ export class EpisodeCoverage {
        FROM (
          SELECT media_key FROM (
            SELECT *,row_number() OVER (PARTITION BY profile_id,substr(media_key,9,instr(substr(media_key,9),':')-1)
-             ORDER BY watched_at DESC,media_key) AS priority
+             ORDER BY ${latestPlay}) AS priority
            FROM playback_progress p WHERE connection_id=:c AND media_key LIKE 'episode:%' AND watched_at>:since AND ${queueActivity}
          ) WHERE priority=1 AND hidden=0 AND (completed=1 OR position_seconds>=10)
          ORDER BY watched_at DESC LIMIT 4
