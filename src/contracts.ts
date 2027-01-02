@@ -42,6 +42,14 @@ export interface Shelf {
   /** Built from watch history, so a history reset drops it. */
   personal?: boolean;
 }
+/** A shelf that a profile can have on Home. */
+export interface HomeShelf {
+  id: string;
+  name: string;
+  /** What the name doesn't say. */
+  note?: string;
+  shown: boolean;
+}
 export interface CatalogPage {
   id: string;
   name: string;
@@ -58,6 +66,8 @@ export interface Catalog {
   spotlight: { day: number; keys: TitleKey[] };
   refresh?: { continueWatchingDays?: number };
   version: number; items: Title[]; removed: TitleKey[];
+  /** Changes when this profile changes Home. Missing until the first change. */
+  homeVersion?: number;
   /** These two are always complete, even when the items are only what changed. */
   continueWatching: ContinueTarget[];
   pages: CatalogPage[];

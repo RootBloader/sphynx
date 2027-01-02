@@ -16,7 +16,7 @@ import { FailureBackoff } from './failureBackoff.ts';
 import { EpisodeCoverage } from './episodeCoverage.ts';
 import { matchLibrary, reconcileVerified, resolveDiscoveredFiles, waitingFiles } from './libraryMetadata.ts';
 import { catalogStamp, trackCatalog } from './projection.ts';
-import { libraryPages, rankLibrary, sharedGenres, shelfEvidence } from './shelves.ts';
+import { homeShelves, libraryPages, rankLibrary, sharedGenres, shelfEvidence } from './shelves.ts';
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import { parseNameHints, episodeMarker, numberedFile } from '../media/fileInfo.ts';
 import { activity } from '../admin/events.ts';
@@ -293,7 +293,7 @@ export class CatalogService {
       const [kind, id] = key.split(':');
       const removed = this.ctx.db.run(`DELETE FROM watchlist WHERE connection_id=:c AND profile_id=:profile
         AND title_id=(SELECT id FROM titles WHERE media_type=:kind AND tmdb_id=:id)`, { c, profile, kind, id: Number(id) });
-      if (removed.changes) this.ctx.services.progress.watchlistChanged(c, profile);
+      if (removed.changes) this.ctx.services.progress.profileChanged(c, profile);
       return this.watchlist(c, profile);
     }
     const row = await this.metadata.title(key);
@@ -305,7 +305,7 @@ export class CatalogService {
       now: this.now(),
     });
     if (added.changes) {
-      this.ctx.services.progress.watchlistChanged(c, profile);
+      this.ctx.services.progress.profileChanged(c, profile);
       const policy = this.ctx.config.catalog;
       // An available movie saved for later has no pending release. Honor
       // explicit upgrade preferences, and never suppress a missing movie.
@@ -450,15 +450,42 @@ export class CatalogService {
     // Shared evidence only. Continue Watching and recommendations always use this profile's latest progress.
     const library = rankLibrary(this.ctx.db, c, visible, this.now(), this.externalProviders(c), profile, evidence,
       this.ctx.config.catalog.continueWatchingDays);
+    const home = homeShelves(this.ctx.db, c, profile);
     return {
       version,
+      ...(home.version !== undefined && { homeVersion: home.version }),
       spotlight: library.spotlight,
       refresh: { continueWatchingDays: this.ctx.config.catalog.continueWatchingDays ?? 90 },
       items: changed.filter((r) => r.visible).map((r) => this.formatPublished(r, genres)),
       removed: since ? changed.filter((r) => !r.visible).map(titleKey) : [],
       continueWatching: library.continueWatching,
-      pages: libraryPages(library),
+      pages: libraryPages(library, home.shelves),
     };
+  }
+
+  /** The shelves this profile can have on Home, in its order. */
+  home(c: string, profile: string) {
+    const { version: _, ...home } = homeShelves(this.ctx.db, c, profile);
+    return home;
+  }
+
+  /** Changes Home for one profile & leaves out what stays the same. Null goes back to the standard shelves. */
+  arrangeHome(c: string, profile: string, generation: number,
+    { shelves, hideWatched }: { shelves?: { id: string; shown: boolean }[] | null; hideWatched?: boolean }) {
+    const { db, services: { progress } } = this.ctx;
+    db.transaction(() => {
+      progress.requireGeneration(c, profile, generation);
+      const at = progress.profileChanged(c, profile);
+      db.run(`INSERT INTO home_shelves(connection_id,profile_id,updated_at) VALUES(:c,:profile,:at)
+        ON CONFLICT(connection_id,profile_id) DO UPDATE SET updated_at=excluded.updated_at`, { c, profile, at });
+      if (shelves !== undefined)
+        db.run('UPDATE home_shelves SET shelves=:shelves WHERE connection_id=:c AND profile_id=:profile',
+          { c, profile, shelves: shelves && JSON.stringify(shelves.map(({ id, shown }) => ({ id, shown }))) });
+      if (hideWatched !== undefined)
+        db.run('UPDATE home_shelves SET hide_watched=:hide WHERE connection_id=:c AND profile_id=:profile',
+          { c, profile, hide: Number(hideWatched) });
+    });
+    return this.home(c, profile);
   }
 
   /** Up to 12 titles like this one that this account can play. TMDB's own recommendations lead. */

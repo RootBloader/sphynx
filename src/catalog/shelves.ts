@@ -3,7 +3,7 @@ import { lastPlayed, latestPlay, queueActivity, successor, watchingWindow } from
 import { unplayableReleaseIds } from '../services/library/storage.ts';
 import type { Database } from '../database/db.ts';
 import { titleKey, type Row } from './tmdb.ts';
-import type { Catalog, CatalogPage, ContinueTarget, PlayKey, Shelf, TitleKey } from '../contracts.ts';
+import type { Catalog, CatalogPage, ContinueTarget, HomeShelf, PlayKey, Shelf, TitleKey } from '../contracts.ts';
 import { parseNameHints } from '../media/fileInfo.ts';
 
 // A shelf with only a few titles looks unfinished.
@@ -215,7 +215,6 @@ export function rankLibrary(
     .sort((a, b) => b.vote_average! - a.vote_average! || b.vote_count! - a.vote_count!);
   const liked = (r: Row) => (r.vote_average ?? 0) >= 6.5 && (r.vote_count ?? 0) >= 50;
   return {
-    profile,
     continueWatching,
     spotlight: pickSpotlight(now, trending.filter(unwatched), released.filter((r) => unwatched(r) && liked(r)), personal, unseen),
     popular: visible,
@@ -256,6 +255,8 @@ type ShelfID = 'downloads' | 'continue' | 'watchlist' | 'recent' | 'new' | 'tren
 interface Definition extends Pick<Shelf, 'hidesWatched' | 'personal'> {
   /** `shelves` can find a better one. */
   name: string;
+  /** What the name doesn't say, for someone choosing shelves. */
+  note?: string;
   style?: Shelf['style'];
   /** A place for what only the app has. The server says where it goes. */
   slot?: Exclude<Shelf['content'], 'titles'>;
@@ -268,7 +269,7 @@ interface Definition extends Pick<Shelf, 'hidesWatched' | 'personal'> {
 
 // Any of these works on any page. It gets the page's own titles out of the whole library's.
 const definitions: Record<ShelfID, Definition> = {
-  downloads: { name: 'Downloads', slot: 'downloads' },
+  downloads: { name: 'Downloads', note: 'When off, find them on title pages', slot: 'downloads' },
   continue: { name: 'Continue Watching', slot: 'continue', style: 'wide' },
   watchlist: { name: 'My Watchlist', slot: 'watchlist' },
   recent: { name: 'Recently added', hidesWatched: true, titles: (library) => library.recent },
@@ -304,7 +305,7 @@ const definitions: Record<ShelfID, Definition> = {
   },
   popular: { name: 'Popular now', titles: (library) => library.popular },
   genres: {
-    name: 'Genres',
+    name: 'Genres', note: 'A shelf each for the 12 largest',
     shelves: (library, page) => library.genres
       .map((genre) => ({ ...genre, titles: page.keep(genre.titles) }))
       .sort((a, b) => b.titles.length - a.titles.length)
@@ -321,9 +322,30 @@ const lineups = {
   genre: ['trending', 'new', 'top-movies', 'top-series', 'for-you'],
 } satisfies Record<string, ShelfID[]>;
 
-/** Which shelves a kind of page has, in order. Every profile has the same ones for now. */
-function lineup(_profile: string, page: keyof typeof lineups): ShelfID[] {
-  return lineups[page];
+/** Everything a profile can have on Home. What isn't in the lineup above starts turned off. */
+export const homeChoices: ShelfID[] = [...lineups.home, 'recent', 'top-10'];
+
+type Choice = { id: ShelfID; shown: boolean };
+
+type Home = { version?: number; custom: boolean; hideWatched?: boolean; shelves: (Choice & HomeShelf)[] };
+
+/** What a profile has on Home, then what it could add. `version` is missing until it changes something. */
+export function homeShelves(db: Database, c: string, profile: string): Home {
+  const saved = db.get<{ shelves: string | null; hide_watched: number | null; updated_at: number }>(
+    'SELECT shelves,hide_watched,updated_at FROM home_shelves WHERE connection_id=:c AND profile_id=:profile', { c, profile });
+  const own: Choice[] = saved?.shelves ? JSON.parse(saved.shelves) : lineups.home.map((id) => ({ id, shown: true }));
+  // Another version of Sphynx can have saved a shelf this one doesn't have, or not know a newer one.
+  const known = own.filter(({ id }) => homeChoices.includes(id));
+  const added = homeChoices.filter((id) => !known.some((shelf) => shelf.id === id)).map((id) => ({ id, shown: false }));
+  return {
+    ...(saved && { version: saved.updated_at }),
+    custom: !!saved?.shelves,
+    ...(saved?.hide_watched != null && { hideWatched: !!saved.hide_watched }),
+    shelves: [...known, ...added].map(({ id, shown }) => {
+      const { name, note } = definitions[id];
+      return { id, name, ...(note && { note }), shown };
+    }),
+  };
 }
 
 /**
@@ -354,14 +376,15 @@ export function buildShelves(library: Library, pageTitles: Row[], ids: ShelfID[]
   return ids.flatMap((id) => built.get(id)!);
 }
 
-/** Every page of the app in order: Home, the other tabs, then a page per genre. */
-export function libraryPages(library: Library): CatalogPage[] {
+/** Every page of the app in order: Home with the shelves this profile chose, the other tabs, then a page per genre. */
+export function libraryPages(library: Library, choices: Choice[]): CatalogPage[] {
   const build = (kind: keyof typeof lineups, titles: Row[], about: Pick<CatalogPage, 'id' | 'name' | 'heading' | 'icon'>): CatalogPage[] =>
     titles.length ? [{ ...about, group: kind === 'genre' ? 'genres' : 'main', grid: titles.map(titleKey),
-      shelves: buildShelves(library, titles, lineup(library.profile, kind)) }] : [];
-  const home = buildShelves(library, library.popular, lineup(library.profile, 'home'));
-  // A library too small for any shelf still gets one.
-  if (!home.some((shelf) => shelf.content === 'titles')) home.push(...buildShelves(library, library.popular, ['available']));
+      shelves: buildShelves(library, titles, lineups[kind]) }] : [];
+  const chosen = choices.filter(({ shown }) => shown).map(({ id }) => id);
+  const home = buildShelves(library, library.popular, chosen);
+  // A library too small for any of them still gets one, unless the profile turned them all off.
+  if (chosen.some((id) => !definitions[id].slot) && !home.some((shelf) => shelf.content === 'titles')) home.push(...buildShelves(library, library.popular, ['available']));
   return [
     { id: 'home', name: 'Home', group: 'main', shelves: home },
     ...build('movies', library.popular.filter((r) => r.media_type === 'movie'), { id: 'movies', name: 'Movies', icon: 'film' }),

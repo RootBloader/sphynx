@@ -266,7 +266,8 @@ Send the session token as `Authorization: Bearer TOKEN`. Titles use TMDB IDs: `m
 | `PUT /account/pin` | Change your own PIN in Catro on iPhone, iPad or Mac. Signs out the profile's other devices. The dashboard can change anyone's PIN under **People** |
 | `GET`, `PUT`, `DELETE /account/photo` | Profile photo, a base64 JPEG up to 512 KiB |
 | `POST /account/devices/approve`, `/deny` | Answer another device's six-digit code |
-| `POST /account/reset` | Clear history, watchlist & alert settings |
+| `GET`, `PUT`, `DELETE /account/home` | The shelves this profile has on [Home](#home), their order & whether watched titles are hidden |
+| `POST /account/reset` | Clear history, watchlist, Home's arrangement & alert settings |
 | `GET`, `PUT /account/notifications` | Alert settings |
 | `PUT /account/notifications/inbox` | Collect & acknowledge alerts |
 | `DELETE /account/notifications/device` | Stop alerts on this device |
@@ -309,6 +310,20 @@ Each shelf of a page leads with titles that no shelf before it has. Titles that 
 
 `pages` & `continueWatching` are always complete, also with `since`.
 
+### Home
+
+Each profile can choose its own Home shelves. `GET /account/home` lists all it can have from top to bottom, including the ones that are off, such as `recent` & `top-10` at first. To change them, `PUT` the list back in the new order:
+
+```json
+{ "shelves": [{ "id": "continue", "shown": true }, { "id": "recent", "shown": true }, { "id": "trending", "shown": false }] }
+```
+
+One that's left out is turned off & goes last. `DELETE` brings back the standard shelves, & so does a history reset. The other pages are the same for everyone.
+
+`hideWatched` says whether to hide watched titles on the shelves marked `hidesWatched`. `PUT` it by itself to change it. It's missing until a device saves it, so each device keeps its own setting until then.
+
+The catalog & `GET /progress` both have a `homeVersion` once a profile has changed Home. When they differ, another device changed it: load the catalog & `/account/home` again.
+
 ### Playback
 
 1. Load the versions with `GET /content?key=KEY`.
@@ -345,7 +360,7 @@ While the title is on screen & has an active preparation, check `view=preparatio
 - Send `hidden: true` to remove a title from Continue Watching without losing its position.
 - To mark an episode as played or unplayed, send `completed` with `positionSeconds: 0`. Continue Watching stays on the episode someone last played for 10 seconds or more, & passes over the ones they marked as played. A show they removed stays removed until they play it, or mark the suggested episode as unplayed.
 - `rewatch` is true while someone is playing an episode again after finishing it, & after they finish it again. They get every episode after it, including the ones they only marked. Send it with an update if the device was offline when the episode was finished or marked.
-- Each reset raises the profile's `generation`. Send it as `X-Profile-Generation` when you write progress, the watchlist or alert settings. On a 409 `PROFILE_RESET`, drop local history & queued updates, then load everything again.
+- Each reset raises the profile's `generation`. Send it as `X-Profile-Generation` when you write progress, the watchlist, Home's shelves or alert settings. On a 409 `PROFILE_RESET`, drop local history & queued updates, then load everything again.
 
 ### Staying up to date
 

@@ -24,7 +24,7 @@ test('a database from before the current schema is refused and left alone', t =>
 
 test('a server with stored data keeps its devices, files and history when it starts again', async t => {
   const { dir, db } = fileDb(t);
-  assert.deepEqual(migrate(db).applied, [36, 37, 38, 39]);
+  assert.deepEqual(migrate(db).applied, [36, 37, 38, 39, 40]);
 
   const master = randomBytes(32), key = 'server-key-' + randomBytes(8).toString('hex'), password = randomBytes(12).toString('hex');
   const root = 'https://dav.example.test/media/', film = 'Sintel.2010.mkv', releaseId = 'a'.repeat(40);

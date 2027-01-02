@@ -1,8 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildShelves, rankLibrary } from '../src/catalog/shelves.ts';
+import { buildShelves, homeChoices, rankLibrary } from '../src/catalog/shelves.ts';
 import type { Row } from '../src/catalog/tmdb.ts';
-import type { CatalogPage, Shelf } from '../src/contracts.ts';
+import type { CatalogPage, HomeShelf, Shelf } from '../src/contracts.ts';
 import type { Database } from '../src/database/db.ts';
 import { signIn, testApp, type TestOptions } from './helpers.ts';
 
@@ -152,7 +152,6 @@ test('each page has its shelves in order, with titles of its own', async t => {
 });
 
 test('avoiding repeats never costs a shelf or makes one shorter', async t => {
-  const every: Parameters<typeof buildShelves>[2] = ['new', 'trending', 'for-you', 'top-movies', 'top-series', 'because', '4k', 'hidden-gems', 'genres', 'popular', 'recent', 'top-10'];
   for (const titles of [small, mixedTitles(60), mixedTitles(1500)]) {
     const { db, c, watch, get } = await library(t, titles);
     for (const id of [3, 12, 40]) watch('movie:' + id, id);
@@ -161,9 +160,9 @@ test('avoiding repeats never costs a shelf or makes one shorter', async t => {
     const visible = db.all<Row>('SELECT t.*,p.first_available_at FROM titles t JOIN published_titles p ON p.title_id=t.id ORDER BY popularity DESC');
     const ranked = rankLibrary(db, c, visible, now);
     const size = (shelves: Shelf[]) => shelves.map(({ id, keys }) => [id, keys?.length]);
-    const together = buildShelves(ranked, visible, every);
+    const together = buildShelves(ranked, visible, homeChoices);
     // Built alone, a shelf has nothing to avoid.
-    assert.deepEqual(size(together), size(every.flatMap(id => buildShelves(ranked, visible, [id]))));
+    assert.deepEqual(size(together), size(homeChoices.flatMap(id => buildShelves(ranked, visible, [id]))));
 
     const shown = new Set(together.find(shelf => shelf.style === 'ranked')?.keys);
     for (const { id, style, keys = [] } of together) {
@@ -230,16 +229,97 @@ test('a shelf leads with titles that aren’t on another one', async t => {
   assert.deepEqual(keys(home, 'popular'), range(1, 24));
 });
 
-test('recently added can be built, though no page has it yet', async t => {
-  const { db, c, get } = await library(t, small);
-  // The catalog dates the 10 titles that have no date yet.
-  await get('catalog');
-  const visible = db.all<Row>('SELECT t.*,p.first_available_at FROM titles t JOIN published_titles p ON p.title_id=t.id ORDER BY popularity DESC');
-  const [recent, ...rest] = buildShelves(rankLibrary(db, c, visible, now), visible, ['recent']);
-  assert.deepEqual(rest, []);
-  const { keys: added, ...shelf } = recent!;
-  assert.deepEqual(shelf, { id: 'recent', name: 'Recently added', style: 'posters', content: 'titles', hidesWatched: true });
-  assert.equal(short(added!), 'm34 m33 m32 m31 t26 t25 t24 t23 t22 t21 m12 m11 m10 m9 m8 m7 m6 m5 m4 m3 m2 m1');
+test('a profile arranges its own Home', async t => {
+  const { app, ctx, db, c, headers, get } = await library(t, small);
+  const url = '/v1/account/home';
+  const send = async (method: 'PUT' | 'DELETE', shelves?: object[], as: Record<string, string> = headers) => {
+    const response = await app.inject({ method, url, headers: as, ...(shelves && { payload: { shelves } }) });
+    return { status: response.statusCode, body: response.json() };
+  };
+  const on = (id: string) => ({ id, shown: true }), off = (id: string) => ({ id, shown: false });
+  const list = (home: { shelves: HomeShelf[] }) => home.shelves.map(({ id, shown }) => (shown ? '' : '-') + id).join(' ');
+  const standard = 'downloads continue watchlist new trending for-you top-movies top-series because 4k hidden-gems genres popular -recent -top-10';
+
+  const before = await get('account/home');
+  assert.equal(before.custom, false);
+  assert.equal(list(before), standard);
+  assert.deepEqual(before.shelves.find((shelf: HomeShelf) => shelf.id === 'genres'),
+    { id: 'genres', name: 'Genres', note: 'A shelf each for the 12 largest', shown: true });
+  assert.deepEqual(before.shelves.at(-2), { id: 'recent', name: 'Recently added', shown: false });
+  const first = await get('catalog');
+  assert.ok(!('homeVersion' in first));
+
+  // Whatever is left out goes last, turned off.
+  const saved = await send('PUT', [on('recent'), off('continue'), on('watchlist'), on('top-10')]);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.custom, true);
+  assert.equal(list(saved.body), 'recent -continue watchlist top-10 -downloads -new -trending -for-you -top-movies -top-series -because -4k -hidden-gems -genres -popular');
+  assert.deepEqual(await get('account/home'), saved.body);
+  const arranged = await get('catalog?since=' + first.version);
+  assert.deepEqual(ids(arranged.pages[0]), ['recent', 'watchlist', 'top-10']);
+  // The numbered list keeps its order, so Recently added puts its ten last.
+  assert.equal(short(keys(arranged.pages[0], 'top-10')!), 'm1 m2 m3 m4 m5 m6 m7 m8 m9 m10');
+  assert.equal(short(keys(arranged.pages[0], 'recent')!), 'm34 m33 m32 m31 t26 t25 t24 t23 t22 t21 m12 m11 m10 m9 m8 m7 m6 m5 m4 m3 m2 m1');
+  assert.equal(arranged.pages[0].shelves[0].hidesWatched, true);
+  // The other pages & profiles keep theirs.
+  assert.deepEqual(arranged.pages.slice(1), first.pages.slice(1));
+  const second = signIn(ctx, 'second').headers;
+  assert.deepEqual((await get('catalog', second)).pages, first.pages);
+  assert.equal((await get('account/home', second)).custom, false);
+
+  // The profile's other devices hear of it & can tell that Home changed.
+  const waiting = await get('changes');
+  assert.equal((await get('progress?since=0')).homeVersion, arranged.homeVersion);
+  assert.equal((await send('PUT', [on('new')])).status, 200);
+  assert.ok((await get('changes?progress=' + waiting.progress)).progress > waiting.progress);
+  const { homeVersion } = await get('progress?since=0');
+  assert.ok(homeVersion > arranged.homeVersion);
+  assert.equal((await get('catalog')).homeVersion, homeVersion);
+
+  // Nothing at all is a choice too. Only shelves that came up empty get a replacement.
+  await send('PUT', []);
+  assert.deepEqual(ids((await get('catalog')).pages[0]), []);
+  await send('PUT', [on('because')]);
+  assert.deepEqual(ids((await get('catalog')).pages[0]), ['available']);
+
+  for (const shelves of [[on('new'), off('new')], [on('available')], [on('genre:18')], [{ id: 'new' }]])
+    assert.equal((await send('PUT', shelves)).status, 400, JSON.stringify(shelves));
+  assert.equal((await app.inject({ url })).statusCode, 401);
+
+  // A shelf from another version of Sphynx is skipped.
+  db.run('UPDATE home_shelves SET shelves=:shelves WHERE connection_id=:c', { c, shelves: JSON.stringify([on('later'), on('popular')]) });
+  assert.match(list(await get('account/home')), /^popular -downloads /);
+
+  const standardAgain = await send('DELETE');
+  assert.deepEqual([standardAgain.status, standardAgain.body], [200, before]);
+  const last = await get('catalog');
+  assert.deepEqual(last.pages, first.pages);
+  assert.ok(last.homeVersion > homeVersion);
+
+  // Hiding watched titles & the shelves are saved apart from each other.
+  const choose = async (payload: object) => {
+    const response = await app.inject({ method: 'PUT', url, headers, payload });
+    assert.equal(response.statusCode, 200);
+    return response.json();
+  };
+  assert.ok(!('hideWatched' in before));
+  assert.deepEqual(await choose({ hideWatched: true }), { ...before, hideWatched: true });
+  assert.ok((await get('progress?since=0')).homeVersion > last.homeVersion);
+  const arrangedAgain = await choose({ shelves: [on('new')] });
+  assert.deepEqual([arrangedAgain.custom, arrangedAgain.hideWatched, arrangedAgain.shelves[0].id], [true, true, 'new']);
+  assert.deepEqual(await choose({ hideWatched: false }), { ...arrangedAgain, hideWatched: false });
+  assert.deepEqual((await send('DELETE')).body, { ...before, hideWatched: false });
+  assert.equal((await app.inject({ method: 'PUT', url, headers, payload: {} })).statusCode, 400);
+
+  // A reset brings the standard shelves back, & a device that hasn't heard of it can't undo that.
+  await send('PUT', [on('new')]);
+  assert.equal((await app.inject({ method: 'POST', url: '/v1/account/reset', headers, payload: { confirm: true, generation: 0 } })).statusCode, 200);
+  assert.deepEqual(await get('account/home'), before);
+  for (const method of ['PUT', 'DELETE'] as const) {
+    const stale = await send(method, method === 'PUT' ? [on('new')] : undefined);
+    assert.deepEqual([stale.status, stale.body.error.code], [409, 'PROFILE_RESET']);
+  }
+  assert.equal((await send('PUT', [on('new')], { ...headers, 'x-profile-generation': '1' })).status, 200);
 });
 
 test('similar titles are TMDB’s recommendations from this library, then those that share genres', async t => {

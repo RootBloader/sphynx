@@ -8,8 +8,9 @@ import { preparationStates, states, type PlayKey, type Preparation, type Title }
 import type { AppContext } from '../../app.ts';
 import { requireSession, authOf } from '../middleware/auth.ts';
 import { requireCurrentClient } from '../middleware/clientVersion.ts';
-import { PlayKeySchema as play, ProfileHeaders, AudioLanguage, errors, nullableInt, nullableString } from '../schemas/common.ts';
+import { HomeVersion, PlayKeySchema as play, ProfileHeaders, AudioLanguage, errors, nullableInt, nullableString } from '../schemas/common.ts';
 import type { CatalogService } from '../../catalog/catalog.ts';
+import { homeChoices } from '../../catalog/shelves.ts';
 
 const key = T.String({ pattern: '^(movie|tv):[1-9][0-9]{0,8}$' });
 const publicState = (state: typeof states[number]) =>
@@ -161,8 +162,20 @@ const page = T.Object({
   grid: T.Optional(T.Array(key, { description: 'Every title on the page, in display order.' })),
   shelves: T.Array(shelf),
 });
+const hideWatched = (description: string) => T.Optional(T.Boolean({ description }));
+const homeShelf = { id: T.String({ enum: homeChoices }), shown: T.Boolean() };
+const home = T.Object({
+  custom: T.Boolean({ description: 'false while this profile has the standard shelves.' }),
+  hideWatched: hideWatched('Hide watched titles on shelves with hidesWatched. Missing until a device saves it, & each keeps its own until then.'),
+  shelves: T.Array(T.Object({
+    ...homeShelf,
+    name: T.String(),
+    note: T.Optional(T.String({ description: 'What the name doesn’t say.' })),
+  }), { description: 'Everything this profile can have on Home, from top to bottom.' }),
+});
 const catalog = T.Object({
   version: T.Integer(),
+  homeVersion: HomeVersion,
   spotlight: T.Object({ day: T.Integer(), keys: T.Array(key) }),
   items,
   removed: T.Array(key),
@@ -195,6 +208,36 @@ export async function catalogRoutes(server: FastifyInstance, ctx: AppContext, se
       return { ...result, items: result.items.map(catalogItem) };
     },
   );
+  const account = (summary: string) => ({ ...schema(summary, home), tags: ['account'] });
+  app.get('/v1/account/home', {
+    preHandler,
+    schema: account('The shelves this profile can have on Home'),
+  }, async (req) => service.home(authOf(req).connectionId, authOf(req).profileId));
+  app.put('/v1/account/home', {
+    preHandler,
+    schema: {
+      ...account('Choose & arrange this profile’s Home shelves'),
+      description: 'Send only what changes. shelves has every shelf in the order to show them. One that’s left out of it is turned off & goes last.',
+      headers: ProfileHeaders,
+      body: T.Object({
+        shelves: T.Optional(T.Array(T.Object(homeShelf), { maxItems: homeChoices.length })),
+        hideWatched: hideWatched('Hide watched titles on shelves with hidesWatched, on all of this profile’s devices.'),
+      }, { additionalProperties: false, minProperties: 1 }),
+    },
+  }, async (req) => {
+    const { connectionId, profileId } = authOf(req);
+    const { shelves } = req.body;
+    if (shelves && new Set(shelves.map(({ id }) => id)).size !== shelves.length)
+      throw new ApiError('INVALID_REQUEST', { detail: 'List each shelf once.' });
+    return service.arrangeHome(connectionId, profileId, req.headers['x-profile-generation'] ?? 0, req.body);
+  });
+  app.delete('/v1/account/home', {
+    preHandler,
+    schema: { ...account('Go back to the standard Home shelves'), headers: ProfileHeaders },
+  }, async (req) => {
+    const { connectionId, profileId } = authOf(req);
+    return service.arrangeHome(connectionId, profileId, req.headers['x-profile-generation'] ?? 0, { shelves: null });
+  });
   app.get(
     '/v1/similar/:key',
     {

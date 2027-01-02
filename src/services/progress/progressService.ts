@@ -129,11 +129,14 @@ export class ProgressService {
       { c, profile })!.cursor;
   }
 
-  watchlistChanged(c: string, profile: string) {
+  /** Tells the profile's devices about a change that isn't watch progress. Returns its time. */
+  profileChanged(c: string, profile: string): number {
+    const at = this.nextUpdatedAt();
     this.db.run(`INSERT INTO profile_changes(connection_id,profile_id,updated_at) VALUES(:c,:profile,:at)
       ON CONFLICT(connection_id,profile_id) DO UPDATE SET updated_at=excluded.updated_at`,
-      { c, profile, at: this.nextUpdatedAt() });
+      { c, profile, at });
     this.onChange?.(c, profile);
+    return at;
   }
 
   generation(c: string, profile: string): number {
@@ -155,14 +158,14 @@ export class ProgressService {
       // so an orphan left by a damaged import cannot affect a future re-add.
       for (const table of [
         'playback_progress', 'watch_history', 'watchlist_bookmarks', 'notification_watches',
-        'notification_receipts', 'notification_inbox', 'watchlist', 'notification_settings',
+        'notification_receipts', 'notification_inbox', 'watchlist', 'notification_settings', 'home_shelves',
       ]) {
         this.db.run(`DELETE FROM ${table} WHERE connection_id=:c AND profile_id=:profile`, { c, profile });
       }
       const generation = expected + 1;
       this.db.run(`INSERT INTO profile_resets(connection_id,profile_id,generation) VALUES(:c,:profile,:generation)
         ON CONFLICT(connection_id,profile_id) DO UPDATE SET generation=excluded.generation`, { c, profile, generation });
-      this.watchlistChanged(c, profile);
+      this.profileChanged(c, profile);
       return { generation };
     });
   }
@@ -373,7 +376,7 @@ export class ProgressService {
             AND :episode=(SELECT max(episode_number) FROM episodes WHERE title_id=t.id AND season_number=:season)
         )`, { profile, c, watchedAt, id: Number(id), season: Number(season), episode: Number(episode) });
     }
-    if (removed?.changes) this.watchlistChanged(c, profile);
+    if (removed?.changes) this.profileChanged(c, profile);
   }
 
   /** Never advance past unseen records when a profile change follows a full page. */

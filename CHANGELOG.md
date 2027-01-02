@@ -4,6 +4,7 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Home shelves.** Each profile can choose which shelves Home has & in what order, through `/v1/account/home`. Recently added & Top 10 by popularity are new choices, turned off at first. Whether Recently added hides watched titles is saved there too. Its other devices load the new Home within seconds. Movies, TV & genre pages stay the same for everyone.
 - **Fewer repeats.** Every shelf leads with titles that no shelf above it has. A trending new release could lead three or four of them. Repeats go last, & only when a shelf can't get to 24 titles without them, so no shelf gets shorter or goes missing.
 
 ## [0.7.0] - 2027-01-01

@@ -8,6 +8,11 @@ export const ProfileHeaders = Type.Object({
   })),
 });
 
+export const HomeVersion = Type.Optional(Type.Integer({
+  description: 'Changes when this profile changes Home. GET /v1/catalog and GET /v1/progress both have it. ' +
+    'If they differ, load the catalog & GET /v1/account/home again. Missing until the first change.',
+}));
+
 export const AudioLanguage = Type.Optional(Type.String({
   maxLength: 64, pattern: '^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$',
   description: 'Preferred audio language tag for automatic selection. A resolved file ID always stays fixed.',

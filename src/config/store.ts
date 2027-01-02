@@ -145,7 +145,7 @@ export class SettingsStore {
             { id: old.id, now: Date.now(), keep: profile ? keepSessionId ?? -1 : -1 });
         }
         if (!profile) {
-          for (const table of ['playback_progress','watchlist','watch_history','notification_settings','profile_photos','profile_resets','profile_changes'])
+          for (const table of ['playback_progress','watchlist','watch_history','notification_settings','home_shelves','profile_photos','profile_resets','profile_changes'])
             db.run(`DELETE FROM ${table} WHERE profile_id=:id`, { id: old.id });
         }
       }

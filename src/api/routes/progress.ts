@@ -5,7 +5,8 @@ import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import type { AppContext } from '../../app.ts';
 import { ApiError } from '../errors.ts';
 import { authOf, requireSession } from '../middleware/auth.ts';
-import { errors, ProfileHeaders } from '../schemas/common.ts';
+import { errors, HomeVersion, ProfileHeaders } from '../schemas/common.ts';
+import { homeShelves } from '../../catalog/shelves.ts';
 import { FINISH_WINDOW } from '../../services/progress/progressService.ts';
 
 const ProgressRecord = Type.Object({
@@ -102,7 +103,7 @@ export async function progressRoutes(fastify: FastifyInstance, ctx: AppContext, 
     },
     schema: {
       tags: ['account'], security: [{ session: [] }],
-      summary: 'Reset watch history, watchlist and alert preferences for the signed-in profile',
+      summary: 'Reset watch history, watchlist, Home shelves and alert preferences for the signed-in profile',
       description: 'Confirm with the current generation from GET /v1/progress. Preserves sign-in, PIN, photo and shared library.',
       querystring: Type.Object({}, { maxProperties: 0 }),
       body: Type.Object({ confirm: Type.Literal(true), generation: Type.Integer({ minimum: 0 }) }, { maxProperties: 2 }),
@@ -144,6 +145,7 @@ export async function progressRoutes(fastify: FastifyInstance, ctx: AppContext, 
         response: { 200: Type.Object({ generation: Type.Integer(), records: Type.Array(ProgressRecord), cursor: Type.Integer(),
           finishWindow: Type.Optional(Type.Object({ movie: FinishRule, episode: FinishRule }, {
             description: 'Stopping this close to the end finishes a video: a share of its length, within limits. Anything that is not a film follows episode' })),
+          homeVersion: HomeVersion,
           watchlistKeys: Type.Optional(Type.Array(Type.String())) }), ...errors(401) },
       },
     },
@@ -163,7 +165,8 @@ export async function progressRoutes(fastify: FastifyInstance, ctx: AppContext, 
          WHERE w.connection_id=:connectionId AND w.profile_id=:profileId ORDER BY w.added_at DESC,t.id`,
         { connectionId, profileId },
       ).map(row => row.key);
-      return { ...page, watchlistKeys, finishWindow: FINISH_WINDOW };
+      const homeVersion = homeShelves(ctx.db, connectionId, profileId).version;
+      return { ...page, watchlistKeys, finishWindow: FINISH_WINDOW, ...(homeVersion !== undefined && { homeVersion }) };
     },
   );
 
