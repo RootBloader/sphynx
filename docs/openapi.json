@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sphynx Server",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "description": "Catalog, availability and playback-resolution API for Catro. Video never passes through this server."
   },
   "components": {

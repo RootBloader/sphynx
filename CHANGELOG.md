@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-02
+
 - **Automatic quality.** On an HDR screen, the version with the higher bitrate goes first, whichever kind of HDR it has. Dolby Vision leads only if its bitrate is within 20% of the highest. An 18 Mbps Dolby Vision file used to beat a 70 Mbps HDR10 one. Resolution & audio language still come first, & screens without HDR keep their order.
 
 ## [0.8.0] - 2027-01-01
