@@ -67,6 +67,8 @@ function rank<T extends { sources: Source[]; runtimeMinutes?: number | null }>(r
   const candidates = limited.length ? limited
     : [...playable.filter(inTier), ...playable.filter(s => !inTier(s))];
   const tierSize = limited.length ? limited.length : playable.filter(inTier).length;
+  // On an HDR screen the bitrate decides between HDR formats, & Dolby Vision only settles close calls.
+  const hdrScreen = prefs.supportsHDR !== false;
   const scored = candidates.map(source => {
     const format = ['DV', 'HDR10+', 'HDR10', 'HLG', 'HDR'].findIndex(f => source.formats?.includes(f));
     const lossless = source.audio?.some(a => ['truehd', 'dts-hd-ma', 'flac', 'dts-x'].includes(a));
@@ -76,7 +78,7 @@ function rank<T extends { sources: Source[]; runtimeMinutes?: number | null }>(r
       ? source.sizeBytes * 8 / (60 * result.runtimeMinutes) : 0;
     const score = [
       languageScore(source.name, prefs.audioLanguage), source.height ?? 0,
-      Number(range === source.hdr), format >= 0 ? 5 - format : Number(source.hdr), bitrate,
+      Number(range === source.hdr), format >= 0 && !hdrScreen ? 5 - format : Number(source.hdr), bitrate,
       Number(source.edition === 'remux'), Number(!!lossless), Number(!!source.audio?.includes('atmos')),
       Number(source.availability === 'ready'), Number((source.episodes?.length ?? 0) <= 1), source.sizeBytes ?? 0,
     ];
@@ -89,6 +91,24 @@ function rank<T extends { sources: Source[]; runtimeMinutes?: number | null }>(r
     }
     return 0;
   };
-  const sorted = [...scored.slice(0, tierSize).sort(byScore), ...scored.slice(tierSize).sort(byScore)];
-  return { ...result, sources: sorted.map(item => item.source) };
+  const sorted = [...scored.slice(0, tierSize).sort(byScore), ...scored.slice(tierSize).sort(byScore)].map(item => item.source);
+  return { ...result, sources: hdrScreen ? preferCloseDolbyVision(sorted, prefs.audioLanguage) : sorted };
+}
+
+// Among HDR versions with the same language match and height, Dolby Vision goes first if its
+// file is at least 80% as large as the leader's. They share a runtime, so size stands for bitrate.
+function preferCloseDolbyVision(sorted: Source[], language?: string): Source[] {
+  const size = (s: Source) => (s.episodes?.length ?? 0) <= 1 ? s.sizeBytes ?? 0 : 0;
+  const alike = (a: Source, b: Source) => a.hdr && b.hdr && a.height === b.height
+    && languageScore(a.name, language) === languageScore(b.name, language);
+  const result: Source[] = [];
+  for (let start = 0, end = 0; start < sorted.length; start = end) {
+    const leader = sorted[start]!;
+    for (end = start + 1; end < sorted.length && alike(leader, sorted[end]!);) end++;
+    const group = sorted.slice(start, end);
+    const close = group.findIndex(s => s.formats?.includes('DV') && size(s) >= size(leader) * 0.8);
+    if (close > 0) group.unshift(...group.splice(close, 1));
+    result.push(...group);
+  }
+  return result;
 }
