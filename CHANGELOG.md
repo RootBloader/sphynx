@@ -4,6 +4,8 @@ What changes in each version of Sphynx, newest first.
 
 ## [Unreleased]
 
+- **Fewer repeats.** Every shelf leads with titles that no shelf above it has. A trending new release could lead three or four of them. Repeats go last, & only when a shelf can't get to 24 titles without them, so no shelf gets shorter or goes missing.
+
 ## [0.7.0] - 2027-01-01
 
 - **Pages.** Sphynx decides which tabs, genre pages & shelves there are, what's in them & in what order. Movies, TV & each genre fill their shelves from their own titles instead of from what Home shows, so 24 trending movies no longer leave TV without a trending shelf. `GET /v1/catalog` lists them as `pages` & no longer has `collections` or `recentlyAdded`.

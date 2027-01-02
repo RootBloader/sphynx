@@ -305,6 +305,8 @@ The catalog lists every tab & genre page in order, each with its shelves & a `gr
 
 A shelf has its titles in `keys`, unless its `content` is `continue`, `watchlist` or `downloads`. Those are always listed. The app fills them from `continueWatching`, the watchlist & the device, & hides them while they're empty. After a history reset, drop `continueWatching` & the shelves marked `personal`.
 
+Each shelf of a page leads with titles that no shelf before it has. Titles that are on one already come last, & only if there aren't 24 others. A `ranked` shelf keeps its order, so the shelves above it put its titles last. `continue`, `watchlist` & `downloads` don't count: a title on the watchlist can still lead another shelf.
+
 `pages` & `continueWatching` are always complete, also with `since`.
 
 ### Playback

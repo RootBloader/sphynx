@@ -71,6 +71,7 @@ function mixedTitles(count: number, seed = 7): Seed[] {
   });
 }
 
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => 'movie:' + (from + i));
 /** movie:12 as m12. */
 const short = (keys: string[]) => keys.map(key => key.replace('movie:', 'm').replace('tv:', 't')).join(' ');
 const ids = (page?: CatalogPage) => page?.shelves.map(shelf => shelf.id);
@@ -150,6 +151,30 @@ test('each page has its shelves in order, with titles of its own', async t => {
   assert.deepEqual(other.pages, pages);
 });
 
+test('avoiding repeats never costs a shelf or makes one shorter', async t => {
+  const every: Parameters<typeof buildShelves>[2] = ['new', 'trending', 'for-you', 'top-movies', 'top-series', 'because', '4k', 'hidden-gems', 'genres', 'popular', 'recent', 'top-10'];
+  for (const titles of [small, mixedTitles(60), mixedTitles(1500)]) {
+    const { db, c, watch, get } = await library(t, titles);
+    for (const id of [3, 12, 40]) watch('movie:' + id, id);
+    // The catalog dates the titles that have no date yet.
+    await get('catalog');
+    const visible = db.all<Row>('SELECT t.*,p.first_available_at FROM titles t JOIN published_titles p ON p.title_id=t.id ORDER BY popularity DESC');
+    const ranked = rankLibrary(db, c, visible, now);
+    const size = (shelves: Shelf[]) => shelves.map(({ id, keys }) => [id, keys?.length]);
+    const together = buildShelves(ranked, visible, every);
+    // Built alone, a shelf has nothing to avoid.
+    assert.deepEqual(size(together), size(every.flatMap(id => buildShelves(ranked, visible, [id]))));
+
+    const shown = new Set(together.find(shelf => shelf.style === 'ranked')?.keys);
+    for (const { id, style, keys = [] } of together) {
+      if (style === 'ranked') continue;
+      const fresh = keys.filter(key => !shown.has(key));
+      assert.deepEqual(keys.slice(0, fresh.length), fresh, id);
+      for (const key of keys) shown.add(key);
+    }
+  }
+});
+
 test('a page fills its shelves from all its titles, not from what Home shows', async t => {
   const trending = (id: number, rest: Partial<Seed> = {}): Seed => ({ id, trending: id, rating: 9 - id / 100, genres: [28], ...rest });
   const { get } = await library(t, [
@@ -160,8 +185,9 @@ test('a page fills its shelves from all its titles, not from what Home shows', a
   const [home, movies, tv, action, documentary] = pages as CatalogPage[];
   assert.ok(keys(home, 'trending')!.every(key => key.startsWith('movie:')));
   assert.equal(short(keys(tv, 'trending')!), 't41 t42 t43 t44 t45 t46');
-  assert.equal(short(keys(documentary, 'top-series')!), 't41 t42 t43 t44 t45 t46');
-  assert.deepEqual(keys(movies, 'trending'), keys(home, 'trending'));
+  assert.equal(short(keys(documentary, 'trending')!), 't41 t42 t43 t44 t45 t46');
+  // The top 10 already has the first ones, so they only fill the end.
+  assert.deepEqual(keys(movies, 'trending'), [...range(11, 30), ...range(1, 4)]);
   assert.equal(keys(action, 'trending')!.length, 24);
 });
 
@@ -195,10 +221,9 @@ test('a small library still has something on Home, & an empty one its slots', as
   assert.deepEqual(pages[0].shelves.at(-1), { id: 'available', name: 'Available now', style: 'posters', content: 'titles', keys: ['movie:1', 'movie:2', 'tv:3'] });
 });
 
-test('a genre shelf on Home leads with titles that aren’t on another one', async t => {
+test('a shelf leads with titles that aren’t on another one', async t => {
   const { get } = await library(t, Array.from({ length: 30 }, (_, i): Seed => ({ id: 1 + i, genres: [18, 35], votes: 10 })));
   const [home] = (await get('catalog')).pages as CatalogPage[];
-  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => 'movie:' + (from + i));
   assert.deepEqual(ids(home), [...slots, 'genre:18', 'genre:35', 'popular']);
   assert.deepEqual(keys(home, 'genre:18'), range(1, 24));
   assert.deepEqual(keys(home, 'genre:35'), [...range(25, 30), ...range(1, 18)]);

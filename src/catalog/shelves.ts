@@ -259,8 +259,6 @@ interface Definition extends Pick<Shelf, 'hidesWatched' | 'personal'> {
   style?: Shelf['style'];
   /** A place for what only the app has. The server says where it goes. */
   slot?: Exclude<Shelf['content'], 'titles'>;
-  /** Lead with titles the page hasn't shown yet. Ranked lists stay in order instead. */
-  spread?: true;
   least?: number;
   most?: number;
   titles?: (library: Library, page: Scope) => Row[];
@@ -278,7 +276,7 @@ const definitions: Record<ShelfID, Definition> = {
   trending: { name: 'Trending this week', titles: (library) => library.trending },
   'for-you': { name: 'For you', personal: true, titles: (library) => library.personal },
   because: {
-    name: 'Because you watched', personal: true, spread: true,
+    name: 'Because you watched', personal: true,
     shelves: (library, page) => {
       for (const { title, similar } of library.because) {
         const titles = page.keep(similar());
@@ -296,9 +294,9 @@ const definitions: Record<ShelfID, Definition> = {
   },
   'top-movies': { name: 'Top rated movies', titles: (library) => library.topMovies },
   'top-series': { name: 'Top rated series', titles: (library) => library.topSeries },
-  '4k': { name: '4K movies', spread: true, titles: (library) => library.ultra },
+  '4k': { name: '4K movies', titles: (library) => library.ultra },
   'hidden-gems': {
-    name: 'Hidden gems', personal: true, spread: true,
+    name: 'Hidden gems', personal: true,
     titles: (library, page) => {
       const quieter = new Set(page.titles.slice(Math.floor(page.titles.length / 2)));
       return library.acclaimed.filter((r) => quieter.has(r));
@@ -306,7 +304,7 @@ const definitions: Record<ShelfID, Definition> = {
   },
   popular: { name: 'Popular now', titles: (library) => library.popular },
   genres: {
-    name: 'Genres', spread: true,
+    name: 'Genres',
     shelves: (library, page) => library.genres
       .map((genre) => ({ ...genre, titles: page.keep(genre.titles) }))
       .sort((a, b) => b.titles.length - a.titles.length)
@@ -328,24 +326,32 @@ function lineup(_profile: string, page: keyof typeof lineups): ShelfID[] {
   return lineups[page];
 }
 
-/** The shelves with these IDs for a page with these titles. Those with too few titles are left out. */
+/**
+ * The shelves with these IDs for a page with these titles. Those with too few titles are left out.
+ * Each leads with titles that no other shelf has. Repeats only fill what's left of it, so avoiding
+ * them never costs a shelf or makes one shorter.
+ */
 export function buildShelves(library: Library, pageTitles: Row[], ids: ShelfID[]): Shelf[] {
   const page = scope(pageTitles);
   const shown = new Set<Row>();
-  return ids.flatMap((id): Shelf[] => {
-    const { name, style = 'posters', slot, spread, least = shelfMinimum, most = shelfSize, titles, shelves, hidesWatched, personal } = definitions[id];
+  const build = (id: ShelfID): Shelf[] => {
+    const { name, style = 'posters', slot, least = shelfMinimum, most = shelfSize, titles, shelves, hidesWatched, personal } = definitions[id];
     if (slot) return [{ id, name, style, content: slot }];
     const found = shelves?.(library, page) ?? [{ titles: page.keep(titles!(library, page)) }];
-    return found.flatMap((own) => {
-      const ordered = spread && page.titles.length > shelfSize
-        ? [...own.titles.filter((r) => !shown.has(r)), ...own.titles.filter((r) => shown.has(r))] : own.titles;
+    return found.flatMap((shelf) => {
+      const ordered = style === 'ranked' ? shelf.titles
+        : [...shelf.titles.filter((r) => !shown.has(r)), ...shelf.titles.filter((r) => shown.has(r))];
       const selected = ordered.slice(0, most);
       if (selected.length < least) return [];
       for (const r of selected) shown.add(r);
-      return [{ id: own.id ?? id, name: own.name ?? name, style, content: 'titles', keys: selected.map(titleKey),
+      return [{ id: shelf.id ?? id, name: shelf.name ?? name, style, content: 'titles', keys: selected.map(titleKey),
         ...(hidesWatched && { hidesWatched }), ...(personal && { personal }) }];
     });
-  });
+  };
+  // A numbered list can't change its order, so it takes its titles before the shelves above it do.
+  const ranked = ids.filter((id) => definitions[id].style === 'ranked');
+  const built = new Map([...ranked, ...ids.filter((id) => !ranked.includes(id))].map((id) => [id, build(id)]));
+  return ids.flatMap((id) => built.get(id)!);
 }
 
 /** Every page of the app in order: Home, the other tabs, then a page per genre. */
